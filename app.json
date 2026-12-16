@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "Teleprompter Camera",
+    "slug": "camera-teleprompter",
+    "scheme": "camerateleprompter",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0B0B0F",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.telepromptercam.app",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Teleprompter Camera uses the camera to show a live preview and record your video.",
+        "NSMicrophoneUsageDescription": "Teleprompter Camera uses the microphone to record audio with your video.",
+        "NSPhotoLibraryAddUsageDescription": "Teleprompter Camera saves your finished recordings to your photo library."
+      }
+    },
+    "android": {
+      "package": "com.telepromptercam.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0B0F",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-dev-client",
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Allow Teleprompter Camera to save your recordings to your gallery.",
+          "photosPermission": "Allow Teleprompter Camera to access your gallery.",
+          "isAccessMediaLocationEnabled": false
+        }
+      ],
+      "expo-font"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "e8cc29b4-d399-4ff8-bbff-9eb399daf210"
+      }
+    }
+  }
+}

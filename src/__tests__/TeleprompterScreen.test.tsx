@@ -1,0 +1,882 @@
+/* eslint-disable @typescript-eslint/no-require-imports */
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import * as Haptics from 'expo-haptics';
+import type { ReactNode } from 'react';
+import { Linking, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+
+import { computeOverlayHeight } from '../components/TeleprompterStage';
+import { TeleprompterScreen } from '../screens/TeleprompterScreen';
+import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
+
+// ---------------------------------------------------------------------------
+// Module mocks (hoisted by Jest; `mock*` variables are referenced lazily).
+// ---------------------------------------------------------------------------
+
+jest.mock('react-native-reanimated', () => {
+  const ReactLib = require('react');
+  const { View: RNView, Text: RNText } = require('react-native');
+  return {
+    __esModule: true,
+    default: { View: RNView, Text: RNText },
+    useSharedValue: (initial: unknown) => {
+      const ref = ReactLib.useRef(null);
+      if (ref.current === null) {
+        const shared = {
+          value: initial,
+          set(next: unknown) {
+            shared.value = typeof next === 'function' ? next(shared.value) : next;
+          },
+        };
+        ref.current = shared;
+      }
+      return ref.current;
+    },
+    useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
+    useFrameCallback: () => ({ setActive: jest.fn(), isActive: true, callbackId: 1 }),
+    runOnJS: (fn: (...args: unknown[]) => unknown) => fn,
+    withTiming: (value: unknown) => value,
+    withRepeat: (value: unknown) => value,
+    cancelAnimation: jest.fn(),
+  };
+});
+
+interface PermissionState {
+  hasPermission: boolean;
+  canRequestPermission: boolean;
+  requestPermission: jest.Mock;
+}
+
+let mockCameraProps: Record<string, unknown> | null = null;
+const mockUseCameraDevice = jest.fn();
+const mockUseCameraPermission = jest.fn();
+const mockUseMicrophonePermission = jest.fn();
+const mockCreateVideoOutput = jest.fn();
+const mockCreateRecorder = jest.fn();
+const mockSaveToGallery = jest.fn();
+
+jest.mock('react-native-vision-camera', () => {
+  const ReactLib = require('react');
+  const { View: RNView } = require('react-native');
+
+  function MockCamera(props: Record<string, unknown>) {
+    mockCameraProps = props;
+    return ReactLib.createElement(RNView, { testID: 'camera-view' });
+  }
+  MockCamera.displayName = 'MockCamera';
+
+  return {
+    Camera: MockCamera,
+    useCameraDevice: (...args: unknown[]) => mockUseCameraDevice(...args),
+    useCameraPermission: () => mockUseCameraPermission(),
+    useMicrophonePermission: () => mockUseMicrophonePermission(),
+    VisionCamera: {
+      createVideoOutput: (...args: unknown[]) => mockCreateVideoOutput(...args),
+    },
+  };
+});
+
+jest.mock('../services/gallery', () => ({
+  GALLERY_ALBUM_NAME: 'TeleprompterCam',
+  saveRecordingToGallery: (...args: unknown[]) => mockSaveToGallery(...args),
+}));
+
+// ---------------------------------------------------------------------------
+// Fixtures and helpers
+// ---------------------------------------------------------------------------
+
+interface FakeRecorder {
+  startRecording: jest.Mock;
+  stopRecording: jest.Mock;
+  /** Simulate the native recorder delivering the finished file. */
+  finish: (filePath?: string, reason?: string) => void;
+  /** Simulate the native recorder failing mid-recording. */
+  fail: (error: Error) => void;
+}
+
+function createFakeRecorder(): FakeRecorder {
+  let finishedCallback: ((filePath: string, reason: string) => void) | null = null;
+  let errorCallback: ((error: Error) => void) | null = null;
+
+  return {
+    startRecording: jest.fn(
+      async (
+        onFinished: (filePath: string, reason: string) => void,
+        onError: (error: Error) => void,
+      ) => {
+        finishedCallback = onFinished;
+        errorCallback = onError;
+      },
+    ),
+    stopRecording: jest.fn(async () => {}),
+    finish: (filePath = '/cache/take-1.mp4', reason = 'stopped') => {
+      finishedCallback?.(filePath, reason);
+    },
+    fail: (error: Error) => {
+      errorCallback?.(error);
+    },
+  };
+}
+
+interface DeviceLike {
+  id: string;
+  position: 'front' | 'back';
+  localizedName: string;
+  getSupportedResolutions: jest.Mock;
+  supportedFPSRanges: { min: number; max: number }[];
+}
+
+function createDevice(
+  position: 'front' | 'back',
+  options: { fourK?: boolean; sixtyFps?: boolean } = {},
+): DeviceLike {
+  const resolutions = [
+    { width: 1920, height: 1080 },
+    { width: 1280, height: 720 },
+  ];
+  if (options.fourK) resolutions.push({ width: 3840, height: 2160 });
+  const fpsRanges = [{ min: 30, max: 30 }];
+  if (options.sixtyFps) fpsRanges.push({ min: 60, max: 60 });
+  return {
+    id: `${position}-camera`,
+    position,
+    localizedName: position === 'front' ? 'Front Camera' : 'Back Camera',
+    getSupportedResolutions: jest.fn(() => resolutions),
+    supportedFPSRanges: fpsRanges,
+  };
+}
+
+// Front camera: 1080p at 30 fps only. Back camera: adds 60 fps and 4K.
+const frontDevice = createDevice('front');
+const backDevice = createDevice('back', { fourK: true, sixtyFps: true });
+
+const SAFE_AREA_METRICS = {
+  frame: { x: 0, y: 0, width: 390, height: 844 },
+  insets: { top: 47, left: 0, right: 0, bottom: 34 },
+};
+
+function Wrapper({ children }: { children: ReactNode }) {
+  return <SafeAreaProvider initialMetrics={SAFE_AREA_METRICS}>{children}</SafeAreaProvider>;
+}
+
+function setPermissions(camera: Partial<PermissionState> = {}, mic: Partial<PermissionState> = {}) {
+  mockUseCameraPermission.mockReturnValue({
+    hasPermission: true,
+    canRequestPermission: false,
+    requestPermission: jest.fn(async () => true),
+    ...camera,
+  });
+  mockUseMicrophonePermission.mockReturnValue({
+    hasPermission: true,
+    canRequestPermission: false,
+    requestPermission: jest.fn(async () => true),
+    ...mic,
+  });
+}
+
+async function renderScreen(): Promise<void> {
+  await render(<TeleprompterScreen />, { wrapper: Wrapper });
+  await waitFor(() => expect(screen.queryByTestId('app-loading')).toBeNull());
+}
+
+async function renderMainScreen(): Promise<void> {
+  await renderScreen();
+  await waitFor(() => expect(screen.getByTestId('camera-view')).toBeOnTheScreen());
+  // jsdom does not run layout; give the stage a viewport so the overlay mounts.
+  await fireEvent(screen.getByTestId('teleprompter-stage'), 'layout', {
+    nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 560 } },
+  });
+}
+
+
+async function advance(ms: number): Promise<void> {
+  await act(async () => {
+    jest.advanceTimersByTime(ms);
+  });
+}
+
+async function seedSettings(partial: Record<string, unknown>): Promise<void> {
+  await AsyncStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(partial));
+  (AsyncStorage.setItem as jest.Mock).mockClear();
+}
+
+function cameraStyle(): { transform?: { scaleX?: number }[] } {
+  return StyleSheet.flatten(mockCameraProps?.style as StyleProp<ViewStyle>) as {
+    transform?: { scaleX?: number }[];
+  };
+}
+
+async function pressRecordAndWaitForCountdownEnd(): Promise<void> {
+  await fireEvent.press(screen.getByTestId('record-button'));
+  await advance(1000);
+  await advance(1000);
+  await advance(1000);
+}
+
+let recorder: FakeRecorder;
+
+beforeEach(async () => {
+  jest.useFakeTimers();
+  jest.clearAllMocks();
+  await AsyncStorage.clear();
+
+  recorder = createFakeRecorder();
+  mockCameraProps = null;
+
+  mockCreateRecorder.mockImplementation(async () => recorder);
+  mockCreateVideoOutput.mockImplementation(() => ({ createRecorder: mockCreateRecorder }));
+  mockSaveToGallery.mockResolvedValue({ fileName: 'take-1.mp4', addedToAlbum: true });
+
+  mockUseCameraDevice.mockImplementation((position: string) =>
+    position === 'front' ? frontDevice : backDevice,
+  );
+  setPermissions();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------
+// Permissions
+// ---------------------------------------------------------------------------
+
+describe('permissions', () => {
+  it('asks for camera access automatically and explains why it is needed', async () => {
+    const requestPermission = jest.fn(async () => true);
+    setPermissions({
+      hasPermission: false,
+      canRequestPermission: true,
+      requestPermission,
+    });
+
+    await renderScreen();
+
+    expect(screen.getByTestId('permission-screen')).toBeOnTheScreen();
+    expect(screen.getByText('Camera access needed')).toBeOnTheScreen();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+
+    await fireEvent.press(screen.getByTestId('permission-primary-button'));
+    expect(requestPermission).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the user to system settings when camera access is permanently denied', async () => {
+    const requestPermission = jest.fn(async () => false);
+    setPermissions({
+      hasPermission: false,
+      canRequestPermission: false,
+      requestPermission,
+    });
+    const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+
+    await renderScreen();
+
+    expect(screen.queryByTestId('permission-settings-button')).toBeNull();
+    expect(screen.getByTestId('permission-primary-button')).toHaveTextContent('Open Settings');
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByTestId('permission-primary-button'));
+    expect(openSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('requests the microphone once the camera is granted, keeping audio off until then', async () => {
+    const requestMicPermission = jest.fn(async () => true);
+    setPermissions(
+      {},
+      { hasPermission: false, canRequestPermission: true, requestPermission: requestMicPermission },
+    );
+
+    await renderMainScreen();
+
+    expect(requestMicPermission).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('mic-notice')).toBeNull();
+    expect(mockCreateVideoOutput).toHaveBeenCalledWith(
+      expect.objectContaining({ enableAudio: false }),
+    );
+  });
+
+  it('shows a microphone notice when access is permanently denied and opens settings', async () => {
+    setPermissions(
+      {},
+      { hasPermission: false, canRequestPermission: false, requestPermission: jest.fn() },
+    );
+    const openSettings = jest.spyOn(Linking, 'openSettings').mockResolvedValue();
+
+    await renderMainScreen();
+
+    expect(screen.getByTestId('mic-notice')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('mic-notice'));
+    expect(openSettings).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Camera, mirroring and quality
+// ---------------------------------------------------------------------------
+
+describe('camera, mirroring and quality', () => {
+  it('shows the front camera preview mirrored while native mirroring stays off', async () => {
+    await renderMainScreen();
+
+    const props = mockCameraProps!;
+    expect((props.device as DeviceLike).id).toBe('front-camera');
+    expect(props.isActive).toBe(true);
+    expect(props.mirrorMode).toBe('off');
+    expect(cameraStyle().transform).toEqual([{ scaleX: -1 }]);
+    expect(props.constraints).toEqual([{ fps: 30 }]);
+    expect(props.outputs).toEqual([{ createRecorder: mockCreateRecorder }]);
+
+    expect(mockCreateVideoOutput).toHaveBeenCalledWith({
+      targetResolution: { width: 1080, height: 1920 },
+      targetBitRate: 12_000_000,
+      enableAudio: true,
+      enableHigherResolutionCodecs: false,
+      fileType: 'mp4',
+    });
+
+    expect(screen.getByTestId('quality-button')).toHaveTextContent('1080p');
+    expect(screen.getByTestId('script-empty-state')).toBeOnTheScreen();
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Add a script, then record with a 3-second countdown',
+    );
+  });
+
+  it('offers only the presets the front camera supports', async () => {
+    await renderMainScreen();
+
+    await fireEvent.press(screen.getByTestId('quality-button'));
+
+    expect(screen.getByTestId('quality-sheet')).toBeOnTheScreen();
+    expect(screen.getByTestId('quality-option-1080p30')).toBeOnTheScreen();
+    expect(screen.queryByTestId('quality-option-1080p60')).toBeNull();
+    expect(screen.queryByTestId('quality-option-4k30')).toBeNull();
+    expect(screen.getByText('Available on Front Camera:')).toBeOnTheScreen();
+  });
+
+  it('flips to the back camera, unmirrors the preview, and applies 60 fps and 4K presets', async () => {
+    await renderMainScreen();
+
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
+    expect(cameraStyle().transform).toBeUndefined();
+    expect(Haptics.selectionAsync).toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByTestId('quality-button'));
+    expect(screen.getByText('Available on Back Camera:')).toBeOnTheScreen();
+    expect(screen.getByTestId('quality-option-1080p60')).toBeOnTheScreen();
+    expect(screen.getByTestId('quality-option-4k30')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('quality-option-1080p60'));
+    expect(screen.queryByTestId('quality-sheet')).toBeNull();
+    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }]);
+    expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetResolution: { width: 1080, height: 1920 },
+        targetBitRate: 20_000_000,
+        enableHigherResolutionCodecs: false,
+      }),
+    );
+
+    await fireEvent.press(screen.getByTestId('quality-button'));
+    await fireEvent.press(screen.getByTestId('quality-option-4k30'));
+    expect(mockCameraProps!.constraints).toEqual([{ fps: 30 }]);
+    expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetResolution: { width: 2160, height: 3840 },
+        targetBitRate: 40_000_000,
+        enableHigherResolutionCodecs: true,
+      }),
+    );
+    expect(screen.getByTestId('quality-button')).toHaveTextContent('4K');
+  });
+
+  it('falls back to the back camera when no front camera exists', async () => {
+    mockUseCameraDevice.mockImplementation((position: string) =>
+      position === 'back' ? backDevice : undefined,
+    );
+
+    await renderMainScreen();
+
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
+    expect(cameraStyle().transform).toBeUndefined();
+    expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
+  });
+
+  it('shows a preparing state while waiting for a camera, then an unavailable message', async () => {
+    mockUseCameraDevice.mockReturnValue(undefined);
+
+    await renderScreen();
+    expect(screen.getByTestId('camera-loading')).toBeOnTheScreen();
+    expect(screen.getByText('Preparing camera…')).toBeOnTheScreen();
+
+    await advance(6000);
+    expect(screen.getByTestId('camera-unavailable')).toBeOnTheScreen();
+    expect(screen.queryByTestId('camera-loading')).toBeNull();
+  });
+
+  it('restores saved settings and falls back when the stored quality is unsupported', async () => {
+    await seedSettings({
+      script: 'Saved script text',
+      wpm: 175,
+      fontSize: 44,
+      qualityId: '4k30',
+    });
+
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+
+    expect(screen.getByTestId('script-text')).toHaveTextContent('Saved script text');
+    expect(screen.getByTestId('script-text').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontSize: 44 })]),
+    );
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^175/);
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to pause scrolling',
+    );
+
+    // The front camera cannot do 4K, so the default 1080p preset is used.
+    expect(screen.getByTestId('quality-button')).toHaveTextContent('1080p');
+    expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetResolution: { width: 1080, height: 1920 },
+        targetBitRate: 12_000_000,
+      }),
+    );
+
+    // Flipping to the back camera unlocks the stored 4K preference.
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect(screen.getByTestId('quality-button')).toHaveTextContent('4K');
+    expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        targetResolution: { width: 2160, height: 3840 },
+        targetBitRate: 40_000_000,
+        enableHigherResolutionCodecs: true,
+      }),
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Script editor, font size and speed controls
+// ---------------------------------------------------------------------------
+
+describe('script, font size and speed', () => {
+  it('edits and saves the script, showing it in the overlay and persisting it', async () => {
+    await renderMainScreen();
+    await advance(300); // let the initial hydration save settle
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await fireEvent.press(screen.getByTestId('script-button'));
+    expect(screen.getByTestId('script-sheet')).toBeOnTheScreen();
+    expect(screen.getByTestId('script-word-count')).toHaveTextContent('0 words');
+    expect(screen.getByTestId('script-save-button')).toBeDisabled();
+
+    await fireEvent.changeText(
+      screen.getByTestId('script-input'),
+      'Hello world from the teleprompter',
+    );
+    expect(screen.getByTestId('script-word-count')).toHaveTextContent('5 words');
+    expect(screen.getByTestId('script-save-button')).toBeEnabled();
+
+    await fireEvent.press(screen.getByTestId('script-save-button'));
+
+    expect(screen.queryByTestId('script-sheet')).toBeNull();
+    expect(screen.queryByTestId('script-empty-state')).toBeNull();
+    expect(screen.getByTestId('script-text')).toHaveTextContent(
+      'Hello world from the teleprompter',
+    );
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to pause scrolling',
+    );
+
+    // Saving to storage is debounced.
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    await advance(300);
+    expect(AsyncStorage.setItem).toHaveBeenCalledWith(
+      SETTINGS_STORAGE_KEY,
+      expect.stringContaining('Hello world from the teleprompter'),
+    );
+  });
+
+  it('discards an unsaved draft, keeps the saved script on close, and can clear it', async () => {
+    await seedSettings({ script: 'Original script' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toHaveTextContent('Original script'));
+
+    await fireEvent.press(screen.getByTestId('script-button'));
+    expect(screen.getByTestId('script-word-count')).toHaveTextContent('2 words');
+
+    await fireEvent.changeText(screen.getByTestId('script-input'), 'Changed but not saved');
+    await fireEvent.press(screen.getByTestId('script-sheet-close'));
+
+    expect(screen.queryByTestId('script-sheet')).toBeNull();
+    expect(screen.getByTestId('script-text')).toHaveTextContent('Original script');
+
+    await fireEvent.press(screen.getByTestId('script-button'));
+    expect(screen.getByTestId('script-input').props.value).toBe('Original script');
+
+    await fireEvent.press(screen.getByTestId('script-clear-button'));
+    expect(screen.getByTestId('script-input').props.value).toBe('');
+    expect(screen.getByTestId('script-clear-button')).toBeDisabled();
+
+    await fireEvent.press(screen.getByTestId('script-save-button'));
+    expect(screen.queryByTestId('script-text')).toBeNull();
+    expect(screen.getByTestId('script-empty-state')).toBeOnTheScreen();
+  });
+
+  it('adjusts font size from the size sheet and reading speed from the slider', async () => {
+    await seedSettings({ script: 'Read this aloud', fontSize: 36, wpm: 140 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await advance(300);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await fireEvent.press(screen.getByTestId('font-size-button'));
+    expect(screen.getByTestId('font-size-sheet')).toBeOnTheScreen();
+    expect(screen.getByTestId('font-size-value')).toHaveTextContent('36 pt');
+
+    const slider = screen.getByTestId('font-size-slider');
+    await fireEvent(slider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    expect(screen.getByTestId('font-size-value')).toHaveTextContent('37 pt');
+    expect(screen.getByTestId('script-text').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontSize: 37 })]),
+    );
+    expect(screen.getByTestId('font-size-preview-text').props.style).toEqual(
+      expect.arrayContaining([expect.objectContaining({ fontSize: 37 })]),
+    );
+
+    await fireEvent(slider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'decrement' },
+    });
+    await fireEvent(slider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'decrement' },
+    });
+    expect(screen.getByTestId('font-size-value')).toHaveTextContent('35 pt');
+
+    await fireEvent.press(screen.getByTestId('font-size-sheet-close'));
+    expect(screen.queryByTestId('font-size-sheet')).toBeNull();
+
+    const wpmSlider = screen.getByTestId('wpm-slider');
+    await fireEvent(wpmSlider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'increment' },
+    });
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^145/);
+    await fireEvent(wpmSlider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'decrement' },
+    });
+    await fireEvent(wpmSlider, 'accessibilityAction', {
+      nativeEvent: { actionName: 'decrement' },
+    });
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^135/);
+
+    await advance(300);
+    const saved = JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+    expect(saved.fontSize).toBe(35);
+    expect(saved.wpm).toBe(135);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Recording flow
+// ---------------------------------------------------------------------------
+
+describe('recording', () => {
+  it('counts down, records, pauses on hold, and saves the take to the gallery', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+
+    // Countdown: 3, 2, 1 with controls locked.
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
+    expect(screen.getByTestId('quality-button')).toBeDisabled();
+    expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
+    expect(screen.getByTestId('script-button')).toBeDisabled();
+    expect(screen.getByTestId('font-size-button')).toBeDisabled();
+    expect(screen.getByTestId('record-button')).toBeDisabled();
+    expect(screen.getByTestId('wpm-slider').props.accessibilityState).toEqual(
+      expect.objectContaining({ disabled: true }),
+    );
+    expect(mockCreateRecorder).not.toHaveBeenCalled();
+
+    await advance(1000);
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('2')).toBeOnTheScreen();
+    await advance(1000);
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('1')).toBeOnTheScreen();
+    expect(mockCreateRecorder).not.toHaveBeenCalled();
+
+    await advance(1000);
+
+    // Recording is live.
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(mockCreateRecorder).toHaveBeenCalledWith({});
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+    expect(screen.getByTestId('record-button')).toBeEnabled();
+    expect(screen.getByTestId('quality-button')).toBeDisabled();
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to pause · release to resume',
+    );
+
+    // Holding the screen pauses scrolling and shows paused feedback.
+    const holdLayer = screen.getByTestId('hold-layer');
+    await fireEvent(holdLayer, 'responderGrant');
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('Paused 0:00');
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Paused — release to resume scrolling',
+    );
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+
+    await fireEvent(holdLayer, 'responderRelease');
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to pause · release to resume',
+    );
+
+    // Stopping locks the controls and shows the saving state.
+    mockSaveToGallery.mockResolvedValueOnce({ fileName: 'take-1.mp4', addedToAlbum: true });
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('Saving');
+    expect(screen.getByTestId('record-button')).toBeDisabled();
+
+    // The native recorder finishes; the file is saved and a toast confirms it.
+    await act(async () => {
+      recorder.finish('/cache/take-1.mp4');
+    });
+
+    expect(mockSaveToGallery).toHaveBeenCalledWith('/cache/take-1.mp4');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Saved to TeleprompterCam');
+    expect(screen.queryByTestId('status-chip')).toBeNull();
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+    expect(screen.getByTestId('quality-button')).toBeEnabled();
+    expect(screen.getByTestId('flip-camera-button')).toBeEnabled();
+    expect(screen.getByTestId('script-button')).toBeEnabled();
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to pause scrolling',
+    );
+    expect(Haptics.notificationAsync).toHaveBeenCalledWith('success');
+  });
+
+  it('cancels the countdown when the overlay is tapped', async () => {
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('countdown-overlay'));
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+    expect(screen.getByTestId('quality-button')).toBeEnabled();
+
+    for (let second = 0; second < 5; second += 1) {
+      await advance(1000);
+    }
+    expect(mockCreateRecorder).not.toHaveBeenCalled();
+  });
+
+  it('reports a gallery save failure as an error toast and returns to idle', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockSaveToGallery.mockRejectedValueOnce(new Error('permission denied'));
+
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => {
+      recorder.finish('/cache/take-1.mp4');
+    });
+
+    expect(screen.getByTestId('toast')).toHaveTextContent(
+      'Couldn’t save the recording to your gallery.',
+    );
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Add a script, then record with a 3-second countdown',
+    );
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+  });
+
+  it('recovers to idle when the native recorder fails mid-take', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    await act(async () => {
+      recorder.fail(new Error('camera disconnected'));
+    });
+
+    expect(screen.getByTestId('toast')).toHaveTextContent(
+      'Recording failed unexpectedly. Please try again.',
+    );
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+    expect(screen.getByTestId('quality-button')).toBeEnabled();
+    expect(mockSaveToGallery).not.toHaveBeenCalled();
+  });
+
+  it('allows a second take right after the first one is saved', async () => {
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+
+    await pressRecordAndWaitForCountdownEnd();
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => {
+      recorder.finish('/cache/take-1.mp4');
+    });
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+    expect(mockCreateRecorder).toHaveBeenCalledTimes(1);
+
+    // Second take uses a fresh recorder.
+    const secondRecorder = createFakeRecorder();
+    mockCreateRecorder.mockImplementationOnce(async () => secondRecorder);
+    await pressRecordAndWaitForCountdownEnd();
+
+    expect(mockCreateRecorder).toHaveBeenCalledTimes(2);
+    expect(secondRecorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Overlay layout and gesture controls
+// ---------------------------------------------------------------------------
+
+describe('computeOverlayHeight', () => {
+  it('returns 0 before the stage has been measured', () => {
+    expect(computeOverlayHeight(0)).toBe(0);
+    expect(computeOverlayHeight(-100)).toBe(0);
+  });
+
+  it('uses about 46% of a typical stage', () => {
+    expect(computeOverlayHeight(560)).toBe(258);
+    expect(computeOverlayHeight(460)).toBe(212);
+  });
+
+  it('keeps a comfortable minimum on short stages and never exceeds the stage', () => {
+    expect(computeOverlayHeight(300)).toBe(190);
+    expect(computeOverlayHeight(100)).toBe(100);
+    expect(computeOverlayHeight(16)).toBe(16);
+  });
+
+  it('caps the overlay height on tall stages', () => {
+    expect(computeOverlayHeight(800)).toBe(340);
+    expect(computeOverlayHeight(2000)).toBe(340);
+  });
+});
+
+describe('touch controls', () => {
+  it('maps touches on the speed slider to snapped WPM values and signals on release', async () => {
+    await seedSettings({ wpm: 140 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^140/));
+
+    const slider = screen.getByTestId('wpm-slider');
+    await fireEvent(slider, 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 40 } },
+    });
+    await advance(300); // let the hydrated settings flush
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    const request = slider.props.onStartShouldSetResponder as () => boolean;
+    expect(request()).toBe(true);
+
+    // Track usable width is 300 - 22 (thumb) = 278; x = 11 + ratio * 278.
+    // Middle of the track -> 150 WPM.
+    await fireEvent(slider, 'responderGrant', { nativeEvent: { locationX: 150 } });
+    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 150 } });
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^150/);
+
+    // Moving left to the start of the track clamps to the minimum.
+    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 5 } });
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^60/);
+
+    // Moving past the right end clamps to the maximum and snaps to the step.
+    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 298 } });
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^240/);
+
+    await fireEvent(slider, 'responderGrant', { nativeEvent: { locationX: 11 + 0.37 * 278 } });
+    await fireEvent(slider, 'responderRelease', { nativeEvent: { locationX: 11 + 0.37 * 278 } });
+    // 60 + 0.37 * 180 = 126.6 -> nearest 5 WPM step is 125.
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^125/);
+    expect(Haptics.selectionAsync).toHaveBeenCalled();
+
+    await advance(300);
+    const saved = JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+    expect(saved.wpm).toBe(125);
+  });
+
+  it('lets the overlay be dragged near the lens and persists the position', async () => {
+    await seedSettings({ script: 'Drag me around', overlayPosition: 0 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await advance(300);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    const handle = screen.getByTestId('overlay-drag-handle');
+    const shouldClaim = handle.props.onStartShouldSetResponder as () => boolean;
+    expect(shouldClaim()).toBe(true);
+
+    // Stage 560px tall -> overlay 258px, so the draggable range is 302px.
+    // Dragging 151px down places the overlay exactly halfway.
+    await fireEvent(handle, 'responderGrant', { nativeEvent: { pageY: 200 } });
+    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 351 } });
+    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 351 } });
+
+    await advance(300);
+    const saved = JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+    expect(saved.overlayPosition).toBeCloseTo(0.5, 5);
+
+    // Dragging beyond the stage clamps to the bottom (position 1).
+    await fireEvent(handle, 'responderGrant', { nativeEvent: { pageY: 100 } });
+    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 5000 } });
+    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 5000 } });
+    await advance(300);
+    const clamped = JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+    expect(clamped.overlayPosition).toBe(1);
+  });
+
+  it('locks the overlay drag handle while a take is in progress', async () => {
+    await seedSettings({ script: 'Locked while recording' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    const handle = screen.getByTestId('overlay-drag-handle');
+    const shouldClaim = handle.props.onStartShouldSetResponder as () => boolean;
+    expect(shouldClaim()).toBe(false);
+    expect(handle.props.pointerEvents).toBe('none');
+  });
+
+  it('stops accepting slider touches once recording starts', async () => {
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    const slider = screen.getByTestId('wpm-slider');
+    // Disabled via accessibilityState and the responder refuses new touches.
+    expect(slider.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+  });
+});

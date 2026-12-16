@@ -1,0 +1,132 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+import {
+  DEFAULT_SETTINGS,
+  loadSettings,
+  sanitizeSettings,
+  saveSettings,
+  SETTINGS_STORAGE_KEY,
+} from '../services/settingsStorage';
+
+const getItemMock = AsyncStorage.getItem as jest.Mock;
+const setItemMock = AsyncStorage.setItem as jest.Mock;
+
+describe('sanitizeSettings', () => {
+  it('keeps a complete valid settings object', () => {
+    const input = {
+      script: 'Hello there',
+      wpm: 150,
+      fontSize: 40,
+      overlayPosition: 0.3,
+      qualityId: '4k30',
+    };
+    expect(sanitizeSettings(input)).toEqual(input);
+  });
+
+  it('returns defaults for non-object payloads', () => {
+    expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings('nope')).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings(42)).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings([])).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('fills missing fields with defaults', () => {
+    expect(sanitizeSettings({ script: 'Only script' })).toEqual({
+      ...DEFAULT_SETTINGS,
+      script: 'Only script',
+    });
+  });
+
+  it('replaces wrongly typed fields with defaults', () => {
+    const result = sanitizeSettings({
+      script: 123,
+      wpm: 'fast',
+      fontSize: null,
+      overlayPosition: {},
+      qualityId: '8k',
+    });
+    expect(result).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('clamps numeric fields into their valid ranges', () => {
+    expect(sanitizeSettings({ wpm: 999 }).wpm).toBe(240);
+    expect(sanitizeSettings({ wpm: 5 }).wpm).toBe(60);
+    expect(sanitizeSettings({ wpm: Number.NaN }).wpm).toBe(DEFAULT_SETTINGS.wpm);
+    expect(sanitizeSettings({ fontSize: 2 }).fontSize).toBe(22);
+    expect(sanitizeSettings({ fontSize: 400 }).fontSize).toBe(60);
+    expect(sanitizeSettings({ overlayPosition: -3 }).overlayPosition).toBe(0);
+    expect(sanitizeSettings({ overlayPosition: 4 }).overlayPosition).toBe(1);
+    expect(sanitizeSettings({ overlayPosition: Number.POSITIVE_INFINITY }).overlayPosition).toBe(
+      DEFAULT_SETTINGS.overlayPosition,
+    );
+  });
+
+  it('accepts known quality ids and rejects unknown ones', () => {
+    expect(sanitizeSettings({ qualityId: '1080p60' }).qualityId).toBe('1080p60');
+    expect(sanitizeSettings({ qualityId: '1080p30' }).qualityId).toBe('1080p30');
+    expect(sanitizeSettings({ qualityId: '4k30' }).qualityId).toBe('4k30');
+    expect(sanitizeSettings({ qualityId: '720p' }).qualityId).toBe(DEFAULT_SETTINGS.qualityId);
+  });
+
+  it('drops unknown extra keys', () => {
+    const result = sanitizeSettings({ script: 'hi', injected: true }) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(result.injected).toBeUndefined();
+  });
+});
+
+describe('loadSettings', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('returns defaults when nothing is stored', async () => {
+    getItemMock.mockResolvedValueOnce(null);
+    await expect(loadSettings()).resolves.toEqual(DEFAULT_SETTINGS);
+    expect(getItemMock).toHaveBeenCalledWith(SETTINGS_STORAGE_KEY);
+  });
+
+  it('parses and sanitizes stored JSON', async () => {
+    getItemMock.mockResolvedValueOnce(JSON.stringify({ script: 'Stored', wpm: 9999 }));
+    const loaded = await loadSettings();
+    expect(loaded.script).toBe('Stored');
+    expect(loaded.wpm).toBe(240);
+    expect(loaded.fontSize).toBe(DEFAULT_SETTINGS.fontSize);
+  });
+
+  it('falls back to defaults when stored JSON is corrupted', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    getItemMock.mockResolvedValueOnce('{not valid json');
+    await expect(loadSettings()).resolves.toEqual(DEFAULT_SETTINGS);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('falls back to defaults when storage throws', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    getItemMock.mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(loadSettings()).resolves.toEqual(DEFAULT_SETTINGS);
+    expect(warn).toHaveBeenCalled();
+  });
+});
+
+describe('saveSettings', () => {
+  beforeEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('writes the settings as JSON under the storage key', async () => {
+    const settings = { ...DEFAULT_SETTINGS, script: 'Persist me', wpm: 175 };
+    await saveSettings(settings);
+    expect(setItemMock).toHaveBeenCalledWith(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  });
+
+  it('swallows storage failures', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    setItemMock.mockRejectedValueOnce(new Error('disk full'));
+    await expect(saveSettings(DEFAULT_SETTINGS)).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+  });
+});
