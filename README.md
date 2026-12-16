@@ -24,9 +24,9 @@ Out of scope for v1: voice-follow scrolling, timed mode, rig mirror/flip modes, 
 ## Requirements
 
 - Node.js 22+ and npm.
-- Expo and EAS account for cloud builds.
-- An Android device with a camera and microphone for real-device testing.
-- **A development build is required** — this project uses `react-native-vision-camera` v5 and other native modules and does **not** run in Expo Go.
+- A GitHub account (free) for the GitHub Actions APK build, or an Expo/EAS account or local Android SDK for the other build options.
+- An Android device with a camera and microphone for testing.
+- **A native build is required** — this project uses `react-native-vision-camera` v5 and other native modules and does **not** run in Expo Go.
 
 ## Setup
 
@@ -34,41 +34,49 @@ Out of scope for v1: voice-follow scrolling, timed mode, rig mirror/flip modes, 
 npm install
 ```
 
-## Build and run
+## Build an installable APK
 
-### Option A — EAS development build (no local Android SDK needed)
+### Option A — GitHub Actions (free, no local Android SDK, no Expo queue)
+
+The workflow at `.github/workflows/android-apk.yml` builds a standalone release APK on GitHub's runners and uploads it as a downloadable artifact.
+
+1. Create a new (private or public) repository on GitHub and push this project to its `main` branch:
+
+   ```bash
+   git remote add origin https://github.com/<your-username>/<repo-name>.git
+   git push -u origin main
+   ```
+
+2. The **Build Android APK** workflow starts automatically on every push to `main`. You can also start it manually: **Actions → Build Android APK → Run workflow**.
+3. Wait for the run to finish (typically 8–15 minutes; later runs are faster thanks to Gradle caching).
+4. Open the completed run and download the artifact **`teleprompter-camera-apk`** from the **Artifacts** section. Unzip it to get `teleprompter-camera.apk`.
+5. Copy the APK to your Android phone, allow “Install unknown apps” for your file manager/browser, and install it.
+
+Notes:
+- The APK is a **standalone release build** — it bundles the JavaScript and does not need Metro or a computer.
+- It is signed with the standard Android **debug keystore**, which is fine for personal testing/sideloading but **not for Google Play**. If you later install an EAS/Play-signed build, uninstall this one first.
+- It includes `arm64-v8a` and `armeabi-v7a` (real phones), skipping emulator-only ABIs to keep the download smaller.
+- GitHub's free tier includes 2,000 Actions minutes per month for private repositories (unlimited for public repositories). Each run uses roughly 8–15 minutes.
+
+### Option B — EAS cloud build
 
 ```bash
 npx eas-cli login
-npx eas-cli build:configure        # once; creates eas.json
-npx eas-cli build --profile development --platform android
+npx eas-cli build --profile development --platform android   # development build (needs npm start)
+npx eas-cli build --profile preview --platform android       # standalone APK
 ```
 
-Install the resulting development build on the device, then start the JS bundler:
+`eas.json` is already configured. The free plan works but builds can wait in a queue. For a development build, install it on the device and run `npm start`, then scan the QR code from the development build.
 
-```bash
-npm start                          # expo start --dev-client
-```
-
-Scan the QR code from the development build to load the app.
-
-### Option B — Android Studio / local SDK
+### Option C — Android Studio / local SDK
 
 Requires JDK 17 and the Android SDK (`ANDROID_HOME`) with a device or emulator connected:
 
 ```bash
-npm run android                    # expo run:android (generates the native project and builds)
+npx expo run:android               # generates android/ and builds a debug dev build
 ```
 
-### Standalone / preview APK via EAS
-
-After `eas build:configure`:
-
-```bash
-npx eas-cli build --profile preview --platform android
-```
-
-The `preview` profile created by EAS builds an installable APK with an internal distribution.
+For a local release APK without EAS or GitHub: `npx expo prebuild --platform android`, then `cd android && ./gradlew assembleRelease` (on Windows: `.\gradlew.bat assembleRelease`). Output: `android/app/build/outputs/apk/release/app-release.apk`.
 
 ## Using the app
 
@@ -96,6 +104,9 @@ Verified locally in this workspace:
 | `npm test` (Jest, 11 suites) | Passes, 130 tests |
 | `npx expo-doctor` | 20/20 checks pass |
 | `npx expo export --platform android` | Android bundle builds (1254 modules) |
+| `npx expo prebuild --platform android` | Native project generates cleanly (used by the GitHub Actions workflow) |
+
+**Not yet verified:** the `.github/workflows/android-apk.yml` workflow has not been executed on GitHub yet (it runs when you push to GitHub or trigger it manually). No APK has been installed on a physical device from this workspace.
 
 What the automated tests cover:
 
