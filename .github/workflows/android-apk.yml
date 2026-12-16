@@ -45,18 +45,25 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
           fi
+          echo "ANDROID_HOME=$ANDROID_HOME"
           echo "Using sdkmanager: $SDKMANAGER"
-          SDKMANAGER="$(dirname "$SDKMANAGER")/sdkmanager"
+          "$SDKMANAGER" --version || true
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" --install \
-            "platforms;android-37" \
+          LOG="$RUNNER_TEMP/sdkmanager.log"
+          if ! "$SDKMANAGER" --install \
+            "platforms;android-37.0" \
             "build-tools;37.0.0" \
             "platform-tools" \
-            "ndk;28.2.13676358"
+            "ndk;28.2.13676358" > "$LOG" 2>&1; then
+            tail -n 30 "$LOG" | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          tail -n 20 "$LOG"
+          "$SDKMANAGER" --list_installed | grep -E "platforms;|build-tools;|ndk;|platform-tools" || true
 
       - name: Build release APK
         working-directory: android
