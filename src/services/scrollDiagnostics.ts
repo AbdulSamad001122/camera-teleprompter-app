@@ -13,6 +13,7 @@ export interface ScrollDiagnostics {
   wpm: number;
   fontSize: number;
   wordCount: number;
+  paceWordCount: number;
   viewportWidth: number;
   viewportHeight: number;
   textHeight: number;
@@ -31,6 +32,7 @@ export const INITIAL_SCROLL_DIAGNOSTICS: ScrollDiagnostics = {
   wpm: 0,
   fontSize: 0,
   wordCount: 0,
+  paceWordCount: 0,
   viewportWidth: 0,
   viewportHeight: 0,
   textHeight: 0,

@@ -12,6 +12,7 @@ import {
 import {
   computeOverlayPaddings,
   computeScrollableHeight,
+  countScrollWords,
   countWords,
   estimateTextHeight,
   lineHeightFor,
@@ -79,6 +80,7 @@ export function ScriptOverlay({
   const paddings = computeOverlayPaddings(viewportHeight);
   const lineHeight = lineHeightFor(fontSize);
   const wordCount = useMemo(() => countWords(script), [script]);
+  const paceWordCount = useMemo(() => countScrollWords(script), [script]);
   const hasScript = wordCount > 0;
 
   const estimatedTextHeight = useMemo(
@@ -91,10 +93,20 @@ export function ScriptOverlay({
     [script, fontSize, viewportWidth],
   );
 
-  // Native layout is authoritative; the estimate only fills in if a layout
-  // event has not arrived (or reported zero) so the scroll can never be
-  // disabled by a missed measurement.
-  const effectiveTextHeight = textHeight > 0 ? textHeight : estimatedTextHeight;
+  // Native layout is authoritative, but if it reports a height that exactly
+  // fills the viewport minus padding, the text was clamped by a flex parent
+  // rather than measured freely (the bug that left the script clipped and
+  // unscrollable on device). In that case fall back to the estimate so the
+  // script still gets a scroll range. The content is absolutely positioned so
+  // a correct measurement should be the full text height.
+  const looksClamped =
+    textHeight > 0 &&
+    viewportHeight > 0 &&
+    Math.abs(textHeight + paddings.top + paddings.bottom - viewportHeight) < 1;
+  const effectiveTextHeight =
+    textHeight > 0 && !looksClamped
+      ? textHeight
+      : Math.max(textHeight, estimatedTextHeight);
   const scrollableHeight = useMemo(
     () => computeScrollableHeight(hasScript ? effectiveTextHeight : 0, viewportHeight),
     [hasScript, effectiveTextHeight, viewportHeight],
@@ -114,7 +126,7 @@ export function ScriptOverlay({
   }, []);
 
   const { offset, reachedEnd } = useTeleprompterScroll({
-    wordCount,
+    wordCount: paceWordCount,
     wpm,
     scrollableHeight,
     isActive: recording,
@@ -133,13 +145,14 @@ export function ScriptOverlay({
       wpm,
       fontSize,
       wordCount,
+      paceWordCount,
       viewportWidth,
       viewportHeight,
       textHeight,
       estimatedTextHeight,
       scrollableHeight,
       offset,
-      pxPerSec: wpmToPxPerSec(wpm, wordCount, scrollableHeight),
+      pxPerSec: wpmToPxPerSec(wpm, paceWordCount, scrollableHeight),
     });
   }, [
     recording,
@@ -147,6 +160,7 @@ export function ScriptOverlay({
     wpm,
     fontSize,
     wordCount,
+    paceWordCount,
     viewportWidth,
     viewportHeight,
     textHeight,
@@ -275,6 +289,13 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   content: {
+    // Absolute so the text is measured at its full height instead of being
+    // clamped by the fixed-height viewport, which would clip the last lines
+    // and make the layout report a text height that fits (zero scroll range).
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
     paddingHorizontal: CONTENT_HORIZONTAL_PADDING,
   },
   scriptText: {

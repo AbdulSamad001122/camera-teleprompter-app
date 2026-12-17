@@ -58,6 +58,24 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
+/**
+ * Words used only for pacing (WPM -> scroll speed). Normal words count as one
+ * each; a very long unbroken token (URL, hash, code identifier) is counted as
+ * roughly five characters per word so it does not get treated as a single
+ * word and fly past in a fraction of a second.
+ */
+export const LONG_TOKEN_CHARS = 20;
+const CHARS_PER_WORD = 5;
+
+export function countScrollWords(text: string): number {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return 0;
+  return trimmed.split(/\s+/).reduce((total, token) => {
+    if (token.length <= LONG_TOKEN_CHARS) return total + 1;
+    return total + Math.ceil(token.length / CHARS_PER_WORD);
+  }, 0);
+}
+
 export function lineHeightFor(fontSize: number): number {
   return Math.round(fontSize * LINE_HEIGHT_RATIO);
 }

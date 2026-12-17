@@ -983,6 +983,68 @@ describe('scrolling during a take', () => {
     expect(style.transform?.[0]?.translateY ?? 0).toBeLessThan(0);
   });
 
+  it('lays the script out at its full height so long text is never clamped', async () => {
+    await seedSettings({ script: 'word '.repeat(120), wpm: 140, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as ViewStyle;
+    expect(style.position).toBe('absolute');
+  });
+
+  it('scrolls a long unbroken token (hash) at a sensible pace', async () => {
+    const hash = 'sha256:' + '04983c9a46ec24a00bbaeac0444c8f9d4e2ee20444c8f9d4e2ee2abcd1234';
+    await seedSettings({ script: hash, wpm: 140, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+
+    // Real device geometry from the diagnostics screenshot: overlay viewport
+    // 330x257, five lines of 36px text = 245px tall.
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 330, height: 257 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 290, height: 245 } },
+    });
+
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    const moved = style.transform?.[0]?.translateY ?? 0;
+    // 76 px of travel over ~6.4 s of pacing (long token counted as ~15 words)
+    // is a gentle ~12 px/s, not a single-frame jump to the end.
+    expect(moved).toBeLessThan(0);
+    expect(moved).toBeGreaterThan(-20);
+  });
+
+  it('ignores a clamped text measurement and scrolls using the estimate', async () => {
+    const hash = 'sha256:' + '04983c9a46ec24a00bbaeac0444c8f9d4e2ee20444c8f9d4e2ee2abcd1234';
+    await seedSettings({ script: hash, wpm: 140, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 330, height: 257 } },
+    });
+    // 169 === 257 - round(257*0.08) - round(257*0.26): the signature of text
+    // constrained to the viewport inner height on device.
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 290, height: 169 } },
+    });
+
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    expect(style.transform?.[0]?.translateY ?? 0).toBeLessThan(0);
+  });
+
   it('shows live scroll diagnostics from a long press on the brand mark', async () => {
     await seedSettings({
       script: 'One two three four five six seven eight nine ten eleven twelve',

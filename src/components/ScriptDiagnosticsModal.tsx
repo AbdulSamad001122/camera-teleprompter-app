@@ -47,7 +47,7 @@ function DiagnosticsContent({ onClose }: { onClose: () => void }) {
           </Pressable>
         </View>
 
-        <Text style={styles.caption}>Engine: React state transform · v3</Text>
+        <Text style={styles.caption}>Engine: React state transform · v4</Text>
 
         <Text testID="diag-scroll" style={styles.primaryValue}>
           {`offset ${round(diagnostics.offset)} / ${round(diagnostics.scrollableHeight)} px`}
@@ -59,7 +59,7 @@ function DiagnosticsContent({ onClose }: { onClose: () => void }) {
           {`holding ${String(diagnostics.holding)} · paused ${String(diagnostics.paused)} · end ${String(diagnostics.reachedEnd)}`}
         </Text>
         <Text testID="diag-inputs" style={styles.row}>
-          {`wpm ${diagnostics.wpm} · words ${diagnostics.wordCount} · font ${round(diagnostics.fontSize)}`}
+          {`wpm ${diagnostics.wpm} · words ${diagnostics.wordCount} (pace ${diagnostics.paceWordCount}) · font ${round(diagnostics.fontSize)}`}
         </Text>
         <Text testID="diag-layout" style={styles.row}>
           {`viewport ${round(diagnostics.viewportWidth)}×${round(diagnostics.viewportHeight)} · text ${round(diagnostics.textHeight)} (est ${round(diagnostics.estimatedTextHeight)})`}

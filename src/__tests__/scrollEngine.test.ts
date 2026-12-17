@@ -7,6 +7,7 @@ import {
   computeScrollDurationSec,
   computeScrollableHeight,
   computeScrollMetrics,
+  countScrollWords,
   countWords,
   estimateReadSeconds,
   estimateTextHeight,
@@ -35,6 +36,23 @@ describe('countWords', () => {
     expect(countWords('Hello')).toBe(1);
     expect(countWords('Hello world')).toBe(2);
     expect(countWords('  one   two\nthree\tfour  ')).toBe(4);
+  });
+});
+
+describe('countScrollWords', () => {
+  it('matches countWords for normal script text', () => {
+    expect(countScrollWords('')).toBe(0);
+    expect(countScrollWords('   ')).toBe(0);
+    expect(countScrollWords('Hello world')).toBe(2);
+    expect(countScrollWords('  one   two\nthree\tfour  ')).toBe(4);
+    expect(countScrollWords('a'.repeat(20))).toBe(1);
+  });
+
+  it('splits very long unbroken tokens into roughly five-character words', () => {
+    const hash = 'sha256:' + 'a'.repeat(64);
+    expect(countWords(hash)).toBe(1);
+    expect(countScrollWords(hash)).toBe(Math.ceil(71 / 5));
+    expect(countScrollWords(`start ${hash} end`)).toBe(2 + Math.ceil(71 / 5));
   });
 });
 
