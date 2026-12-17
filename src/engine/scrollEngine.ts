@@ -22,15 +22,22 @@ export const LINE_HEIGHT_RATIO = 1.36;
  * Empty space kept above the first line (leading) and below the last line
  * (tail), expressed as a fraction of the overlay viewport height. The tail
  * lets the final sentence scroll up to the natural reading position.
+ *
+ * Kept small on purpose: every pixel spent on padding is a pixel that cannot
+ * show script text, and a teleprompter needs several lines of look-ahead.
  */
-export const TOP_PADDING_RATIO = 0.22;
-export const BOTTOM_PADDING_RATIO = 0.55;
+export const TOP_PADDING_RATIO = 0.08;
+export const BOTTOM_PADDING_RATIO = 0.26;
 
 /**
- * Frames with a longer gap than this are treated as a stall (e.g. the app
- * was backgrounded) and skipped, so the script never jumps ahead.
+ * A tick that arrives later than this is treated as a stall (the JS thread was
+ * busy, or the app was backgrounded) and is capped, so the script never jumps
+ * ahead of the reader.
  */
-export const MAX_FRAME_DELTA_SECONDS = 0.25;
+export const MAX_TICK_DELTA_MS = 250;
+
+/** How often the scroll offset is recomputed while a take is running. */
+export const SCROLL_TICK_MS = 32;
 
 export function clamp(value: number, min: number, max: number): number {
   if (Number.isNaN(value)) return min;
@@ -117,19 +124,18 @@ export function computeScrollMetrics(
 }
 
 /**
- * Advance the scroll offset by one frame. Mirrors the arithmetic used inside
- * the UI-thread frame callback.
+ * Offset (px) for a take that has been running `elapsedMs`, derived from the
+ * wall clock rather than accumulated per tick, so a dropped or late tick can
+ * never make the scroll drift or stall.
  */
-export function advanceOffset(
-  current: number,
+export function offsetAfter(
+  elapsedMs: number,
   pxPerSec: number,
-  deltaSeconds: number,
   maxOffset: number,
 ): number {
   const safeMax = Math.max(0, maxOffset);
-  const safeCurrent = clamp(current, 0, safeMax);
-  if (pxPerSec <= 0 || deltaSeconds <= 0 || safeMax <= 0) return safeCurrent;
-  return Math.min(safeCurrent + pxPerSec * deltaSeconds, safeMax);
+  if (pxPerSec <= 0 || elapsedMs <= 0 || safeMax <= 0) return 0;
+  return clamp((pxPerSec * elapsedMs) / 1000, 0, safeMax);
 }
 
 /** Rounded-up reading time in whole seconds, for UI estimates. */

@@ -26,12 +26,18 @@ export interface TeleprompterStageProps {
   onTextHeightChange: (height: number) => void;
 }
 
-/** Overlay height for a given stage height: ~46% of the stage, clamped. */
+/**
+ * Overlay height for a given stage height.
+ *
+ * Sized to show several lines of look-ahead (55% of the stage) while always
+ * leaving room to drag it away from the lens, and never taller than the stage
+ * itself.
+ */
 export function computeOverlayHeight(stageHeight: number): number {
   if (stageHeight <= 0) return 0;
-  const preferred = Math.round(stageHeight * 0.46);
-  const minimum = Math.min(190, stageHeight);
-  const maximum = Math.min(340, Math.max(stageHeight - 16, minimum));
+  const preferred = Math.round(stageHeight * 0.55);
+  const minimum = Math.min(220, stageHeight);
+  const maximum = Math.min(420, Math.max(stageHeight - 16, minimum));
   return Math.round(Math.min(Math.max(preferred, minimum), maximum));
 }
 

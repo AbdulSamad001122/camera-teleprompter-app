@@ -1,5 +1,4 @@
 import {
-  advanceOffset,
   BOTTOM_PADDING_RATIO,
   clamp,
   clampFontSize,
@@ -15,6 +14,9 @@ import {
   FONT_SIZE_MIN,
   lineHeightFor,
   LINE_HEIGHT_RATIO,
+  MAX_TICK_DELTA_MS,
+  offsetAfter,
+  SCROLL_TICK_MS,
   TOP_PADDING_RATIO,
   wpmToPxPerSec,
   WPM_DEFAULT,
@@ -79,10 +81,12 @@ describe('overlay paddings and scrollable distance', () => {
   });
 
   it('is 0 when the script fits inside the viewport, text and paddings included', () => {
-    // 400px viewport adds 308px of padding, so text up to ~92px fits entirely.
-    expect(computeScrollableHeight(90, 400)).toBe(0);
-    expect(computeScrollableHeight(92, 400)).toBe(0);
-    expect(computeScrollableHeight(93, 400)).toBe(1);
+    const viewport = 400;
+    const { top, bottom } = computeOverlayPaddings(viewport);
+    const fits = viewport - top - bottom;
+    expect(computeScrollableHeight(fits - 1, viewport)).toBe(0);
+    expect(computeScrollableHeight(fits, viewport)).toBe(0);
+    expect(computeScrollableHeight(fits + 1, viewport)).toBe(1);
     expect(computeScrollableHeight(0, 400)).toBe(0);
     expect(computeScrollableHeight(300, 0)).toBe(0);
   });
@@ -131,21 +135,27 @@ describe('WPM to pixel speed', () => {
   });
 });
 
-describe('advanceOffset', () => {
-  it('advances by speed times delta', () => {
-    expect(advanceOffset(100, 200, 0.016, 1000)).toBeCloseTo(103.2);
+describe('offsetAfter', () => {
+  it('advances by speed times elapsed time', () => {
+    expect(offsetAfter(500, 200, 1000)).toBeCloseTo(100);
+    expect(offsetAfter(16, 200, 1000)).toBeCloseTo(3.2);
   });
 
   it('clamps to the maximum offset', () => {
-    expect(advanceOffset(995, 200, 0.1, 1000)).toBe(1000);
+    expect(offsetAfter(10000, 200, 1000)).toBe(1000);
   });
 
   it('never goes backwards or past zero', () => {
-    expect(advanceOffset(-20, 200, 0.016, 1000)).toBeCloseTo(3.2);
-    expect(advanceOffset(50, 0, 0.016, 1000)).toBe(50);
-    expect(advanceOffset(50, 200, 0, 1000)).toBe(50);
-    expect(advanceOffset(50, 200, 0.016, -5)).toBe(0);
-    expect(advanceOffset(50, 200, -0.016, 1000)).toBe(50);
+    expect(offsetAfter(-20, 200, 1000)).toBe(0);
+    expect(offsetAfter(0, 200, 1000)).toBe(0);
+    expect(offsetAfter(500, 0, 1000)).toBe(0);
+    expect(offsetAfter(500, 200, -5)).toBe(0);
+    expect(offsetAfter(500, 200, 0)).toBe(0);
+  });
+
+  it('keeps the tick interval and stall guard consistent', () => {
+    expect(SCROLL_TICK_MS).toBeGreaterThan(0);
+    expect(SCROLL_TICK_MS).toBeLessThanOrEqual(MAX_TICK_DELTA_MS);
   });
 });
 

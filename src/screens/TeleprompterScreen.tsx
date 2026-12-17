@@ -2,7 +2,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useKeepAwake } from 'expo-keep-awake';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import { useSharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   useCameraDevice,
@@ -201,14 +200,9 @@ export function TeleprompterScreen() {
   );
 
   const [isHolding, setIsHolding] = useState(false);
-  const holdFlag = useSharedValue(false);
-  const handleHoldChange = useCallback(
-    (holding: boolean) => {
-      holdFlag.set(holding);
-      setIsHolding(holding);
-    },
-    [holdFlag],
-  );
+  const handleHoldChange = useCallback((holding: boolean) => {
+    setIsHolding(holding);
+  }, []);
 
   const handleScrollFinished = useCallback(() => {
     showToast('End of script — still recording', 'info');
@@ -219,7 +213,7 @@ export function TeleprompterScreen() {
     wpm: settings.wpm,
     scrollableHeight,
     isActive: isRecording,
-    isHolding: holdFlag,
+    isHolding,
     onFinished: handleScrollFinished,
   });
 

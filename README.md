@@ -114,7 +114,7 @@ What the automated tests cover:
 - Settings sanitisation and persistence (corrupt data, storage failures, clamping).
 - Gallery save flow: permission denial, existing/missing album, album creation failure, temporary file cleanup.
 - Video recording hook: countdown, cancel, start/stop/save, error handling, unmount cleanup.
-- Teleprompter scroll hook: frame-driven movement, hold/release freeze, stall guard, end detection and reset.
+- Teleprompter scroll hook: elapsed-time-driven movement, hold/release freeze, stall guard, end detection and reset.
 - Screen integration tests with a mocked camera and gallery: permissions, mirroring, camera fallback, quality options per camera, sheets, script editing, font size, speed slider, touch responder mapping, overlay dragging, countdown, recording, hold-to-pause, stopping/saving, error recovery.
 
 **Not verified locally:** this environment has no JDK, Android SDK, `adb`, device or macOS, and there is no iOS/Android native build output. Camera preview, actual recording, audio, gallery media scanning, mirroring of the saved file and device-specific 4K/60 fps behaviour still need a real-device pass.
@@ -149,7 +149,7 @@ src/
     settingsStorage.ts               Load/sanitise/save settings via AsyncStorage
   hooks/
     useSettings.ts                   Hydrated settings state with debounced persistence
-    useTeleprompterScroll.ts         Reanimated frame-driven scroll (UI thread offset)
+    useTeleprompterScroll.ts         Elapsed-time-driven scroll (wall-clock offset, shared value)
     useVideoRecording.ts             Countdown + VisionCamera recorder lifecycle + save
     useCameraVideoOutput.ts          VisionCamera video output with target resolution/bitrate
     useElapsedSeconds.ts             Recording timer
@@ -175,7 +175,7 @@ src/
 
 - **Clean output:** the script overlay and UI are ordinary React Native views layered above the camera preview. The recorder writes camera frames directly to the output file, so none of the overlay can end up in the video.
 - **Mirroring:** `<Camera mirrorMode="off">` keeps the recorded orientation untouched; only the front preview view is flipped with `scaleX: -1`.
-- **Scroll engine:** `useTeleprompterScroll` runs a Reanimated frame callback with the offset held in a shared value, so hold/release never touches JS timers. WPM + word count set the total scroll duration; pixel speed is `scrollableHeight / duration`.
+- **Scroll engine:** `useTeleprompterScroll` recomputes the offset every 32 ms from the wall-clock time scrolled in the current take (`offsetAfter(elapsedMs, pxPerSec, maxOffset)`), and writes it to a Reanimated shared value. Deriving the offset from elapsed time rather than accumulating per tick means a late or dropped tick can never stall or drift the scroll; holding the screen pauses the elapsed time so release resumes from the same point. WPM + word count set the total scroll duration; pixel speed is `scrollableHeight / duration`.
 - **Hold anywhere:** UI wrappers use `pointerEvents="box-none"` and non-interactive pieces use `pointerEvents="none"`, so any touch not captured by a button, slider or drag handle falls through to the `HoldLayer` underneath.
 - **Recording state machine:** `idle → countdown → starting → recording → stopping → saving → idle`, with failures returning to `idle`. Controls lock in every non-idle state.
 - **Quality fallback:** presets are filtered at runtime against the active camera's reported video resolutions and FPS ranges; unsupported stored preferences fall back to 1080p/30.

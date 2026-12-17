@@ -108,9 +108,15 @@ export function ScriptOverlay({
         <View style={styles.grabber} pointerEvents="none" />
       </View>
 
-      <View style={styles.viewport} pointerEvents="none" onLayout={handleViewportLayout}>
+      <View
+        testID="script-viewport"
+        style={styles.viewport}
+        pointerEvents="none"
+        onLayout={handleViewportLayout}
+      >
         {hasScript ? (
           <Animated.View
+            testID="script-content"
             style={[
               styles.content,
               { paddingTop: paddings.top, paddingBottom: paddings.bottom },
@@ -210,14 +216,14 @@ const styles = StyleSheet.create({
     top: 0,
     left: 0,
     right: 0,
-    height: 26,
+    height: 18,
   },
   bottomFade: {
     position: 'absolute',
     bottom: 0,
     left: 0,
     right: 0,
-    height: 38,
+    height: 24,
   },
   emptyState: {
     flex: 1,

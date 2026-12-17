@@ -33,8 +33,19 @@ jest.mock('react-native-reanimated', () => {
       }
       return ref.current;
     },
-    useAnimatedStyle: (factory: () => Record<string, unknown>) => factory(),
-    useFrameCallback: () => ({ setActive: jest.fn(), isActive: true, callbackId: 1 }),
+    useAnimatedStyle: (factory: () => Record<string, unknown>) => {
+      // Real animated styles update without a React re-render, so read the
+      // factory lazily: `StyleSheet.flatten` then sees the live transform.
+      const holder: Record<string, unknown> = {};
+      for (const key of Object.keys(factory())) {
+        Object.defineProperty(holder, key, {
+          get: () => factory()[key],
+          enumerable: true,
+          configurable: true,
+        });
+      }
+      return holder;
+    },
     runOnJS: (fn: (...args: unknown[]) => unknown) => fn,
     withTiming: (value: unknown) => value,
     withRepeat: (value: unknown) => value,
@@ -764,20 +775,20 @@ describe('computeOverlayHeight', () => {
     expect(computeOverlayHeight(-100)).toBe(0);
   });
 
-  it('uses about 46% of a typical stage', () => {
-    expect(computeOverlayHeight(560)).toBe(258);
-    expect(computeOverlayHeight(460)).toBe(212);
+  it('shows several lines of look-ahead on a typical stage', () => {
+    expect(computeOverlayHeight(560)).toBe(308);
+    expect(computeOverlayHeight(460)).toBe(253);
   });
 
   it('keeps a comfortable minimum on short stages and never exceeds the stage', () => {
-    expect(computeOverlayHeight(300)).toBe(190);
+    expect(computeOverlayHeight(300)).toBe(220);
     expect(computeOverlayHeight(100)).toBe(100);
     expect(computeOverlayHeight(16)).toBe(16);
   });
 
   it('caps the overlay height on tall stages', () => {
-    expect(computeOverlayHeight(800)).toBe(340);
-    expect(computeOverlayHeight(2000)).toBe(340);
+    expect(computeOverlayHeight(800)).toBe(420);
+    expect(computeOverlayHeight(2000)).toBe(420);
   });
 });
 
@@ -835,11 +846,11 @@ describe('touch controls', () => {
     const shouldClaim = handle.props.onStartShouldSetResponder as () => boolean;
     expect(shouldClaim()).toBe(true);
 
-    // Stage 560px tall -> overlay 258px, so the draggable range is 302px.
-    // Dragging 151px down places the overlay exactly halfway.
+    // Stage 560px tall -> overlay 308px, so the draggable range is 252px.
+    // Dragging 126px down places the overlay exactly halfway.
     await fireEvent(handle, 'responderGrant', { nativeEvent: { pageY: 200 } });
-    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 351 } });
-    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 351 } });
+    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 326 } });
+    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 326 } });
 
     await advance(300);
     const saved = JSON.parse(
@@ -878,5 +889,78 @@ describe('touch controls', () => {
     const slider = screen.getByTestId('wpm-slider');
     // Disabled via accessibilityState and the responder refuses new touches.
     expect(slider.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+  });
+});
+
+describe('scrolling during a take', () => {
+  it('moves the script text while recording and freezes while held', async () => {
+    await seedSettings({
+      script: 'One two three four five six seven eight nine ten eleven twelve',
+      wpm: 120,
+      fontSize: 36,
+    });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+
+    // Give the script text and the overlay viewport real measured sizes so the
+    // engine has a scroll range (jsdom does not run layout).
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+
+    const offsetNow = (): number => {
+      const style = StyleSheet.flatten(
+        screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+      ) as { transform?: { translateY?: number }[] };
+      return style.transform?.[0]?.translateY ?? 0;
+    };
+
+    // Idle: the script must not move, even as time passes.
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(0, 5);
+
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    // Recording: elapsed time advances the text upwards (negative translateY).
+    await advance(1000);
+    const moved = offsetNow();
+    expect(moved).toBeLessThan(0);
+    // 12 words at 120 WPM = 6 s; about 1202 px of travel -> ~200 px/s.
+    expect(moved).toBeCloseTo(-200, -1);
+
+    // Holding the screen freezes the scroll where it is.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(moved, 3);
+
+    // Releasing resumes from the same point, without jumping ahead.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await advance(100);
+    expect(offsetNow()).toBeLessThan(moved);
+    expect(offsetNow()).toBeGreaterThan(moved - 50);
+  });
+
+  it('keeps the script at the top when a take is not running', async () => {
+    await seedSettings({ script: 'Short script for the idle case', wpm: 140 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1200 } },
+    });
+
+    await advance(2000);
+
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    expect(style.transform?.[0]?.translateY ?? 0).toBeCloseTo(0, 5);
   });
 });
