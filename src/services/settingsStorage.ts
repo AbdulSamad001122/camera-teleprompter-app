@@ -16,6 +16,17 @@ import {
 export const SETTINGS_STORAGE_KEY = 'teleprompter.settings.v1';
 export const DEFAULT_OVERLAY_POSITION = 0.1;
 
+/**
+ * What pressing and holding the screen does during a take.
+ * - `holdToPause`: the script scrolls on its own; holding stops it.
+ * - `holdToScroll`: the script only scrolls while the screen is held.
+ */
+export type HoldMode = 'holdToPause' | 'holdToScroll';
+
+export function isHoldMode(value: unknown): value is HoldMode {
+  return value === 'holdToPause' || value === 'holdToScroll';
+}
+
 export interface AppSettings {
   /** Teleprompter script text. Empty until the user adds one. */
   script: string;
@@ -27,6 +38,10 @@ export interface AppSettings {
   overlayPosition: number;
   /** Preferred recording quality preset. */
   qualityId: QualityId;
+  /** What holding the screen does while recording. */
+  holdMode: HoldMode;
+  /** When the script is stopped, pause the video too (resumes with the script). */
+  pauseVideoWithScript: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -35,6 +50,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: FONT_SIZE_DEFAULT,
   overlayPosition: DEFAULT_OVERLAY_POSITION,
   qualityId: DEFAULT_QUALITY_ID,
+  holdMode: 'holdToPause',
+  pauseVideoWithScript: true,
 };
 
 /**
@@ -60,8 +77,13 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       ? clamp(record.overlayPosition, 0, 1)
       : DEFAULT_SETTINGS.overlayPosition;
   const qualityId = isQualityId(record.qualityId) ? record.qualityId : DEFAULT_SETTINGS.qualityId;
+  const holdMode = isHoldMode(record.holdMode) ? record.holdMode : DEFAULT_SETTINGS.holdMode;
+  const pauseVideoWithScript =
+    typeof record.pauseVideoWithScript === 'boolean'
+      ? record.pauseVideoWithScript
+      : DEFAULT_SETTINGS.pauseVideoWithScript;
 
-  return { script, wpm, fontSize, overlayPosition, qualityId };
+  return { script, wpm, fontSize, overlayPosition, qualityId, holdMode, pauseVideoWithScript };
 }
 
 /** Load persisted settings. Never throws; falls back to defaults. */

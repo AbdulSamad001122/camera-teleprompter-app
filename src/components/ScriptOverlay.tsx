@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -38,9 +39,12 @@ export interface ScriptOverlayProps {
   dragHandlers: GestureResponderHandlers;
   /** Reading speed in words per minute. */
   wpm: number;
-  /** True while the user is holding the screen; the scroll freezes. */
-  isHolding: boolean;
+  /** True while the script is paused (screen held or pause button toggled). */
   paused: boolean;
+  /** True when the overlay's pause button is the active pause. */
+  scriptPaused: boolean;
+  /** Toggle the overlay pause button (only shown while recording). */
+  onTogglePause: () => void;
   recording: boolean;
   /** Dragging is only allowed while idle. */
   dragEnabled: boolean;
@@ -64,8 +68,9 @@ export function ScriptOverlay({
   topOffset,
   dragHandlers,
   wpm,
-  isHolding,
   paused,
+  scriptPaused,
+  onTogglePause,
   recording,
   dragEnabled,
   onReachedEndChange,
@@ -73,7 +78,9 @@ export function ScriptOverlay({
   testID = 'script-overlay',
 }: ScriptOverlayProps) {
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [textHeight, setTextHeight] = useState(0);
+  // The measured text height plus the font size it was measured
+  // at, so a mid-take font change can be bridged until the next layout pass.
+  const [measured, setMeasured] = useState({ height: 0, fontSize });
 
   const viewportHeight = viewport.height;
   const viewportWidth = viewport.width;
@@ -83,15 +90,27 @@ export function ScriptOverlay({
   const paceWordCount = useMemo(() => countScrollWords(script), [script]);
   const hasScript = wordCount > 0;
 
+  const contentWidth = Math.max(0, viewportWidth - CONTENT_HORIZONTAL_PADDING * 2);
   const estimatedTextHeight = useMemo(
-    () =>
-      estimateTextHeight(
-        script,
-        fontSize,
-        Math.max(0, viewportWidth - CONTENT_HORIZONTAL_PADDING * 2),
-      ),
-    [script, fontSize, viewportWidth],
+    () => estimateTextHeight(script, fontSize, contentWidth),
+    [script, fontSize, contentWidth],
   );
+
+  // When the font size changes, the native re-measure arrives a frame or two
+  // later. Until then, scale the last measurement by how much the estimate
+  // changed, so the scroll range (and the rescaled reading position) update
+  // in the same render as the new font instead of flickering.
+  const measuredEstimate = useMemo(
+    () =>
+      measured.fontSize === fontSize
+        ? estimatedTextHeight
+        : estimateTextHeight(script, measured.fontSize, contentWidth),
+    [measured.fontSize, fontSize, estimatedTextHeight, script, contentWidth],
+  );
+  const textHeight =
+    measured.height > 0 && measured.fontSize !== fontSize && measuredEstimate > 0
+      ? (measured.height * estimatedTextHeight) / measuredEstimate
+      : measured.height;
 
   // Native layout is authoritative, but if it reports a height that exactly
   // fills the viewport minus padding, the text was clamped by a flex parent
@@ -121,16 +140,19 @@ export function ScriptOverlay({
     );
   }, []);
 
-  const handleTextLayout = useCallback((event: LayoutChangeEvent) => {
-    setTextHeight(event.nativeEvent.layout.height);
-  }, []);
+  const handleTextLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      setMeasured({ height: event.nativeEvent.layout.height, fontSize });
+    },
+    [fontSize],
+  );
 
   const { offset, reachedEnd } = useTeleprompterScroll({
     wordCount: paceWordCount,
     wpm,
     scrollableHeight,
     isActive: recording,
-    isHolding,
+    isPaused: paused,
     onFinished: onScrollFinished,
   });
 
@@ -193,6 +215,36 @@ export function ScriptOverlay({
       >
         <View style={styles.grabber} pointerEvents="none" />
       </View>
+
+      {recording ? (
+        <Pressable
+          testID="script-pause-button"
+          onPress={onTogglePause}
+          accessibilityRole="button"
+          accessibilityLabel={scriptPaused ? 'Resume script' : 'Pause script'}
+          accessibilityHint={
+            scriptPaused ? 'Continues scrolling the script' : 'Stops the script until you tap play'
+          }
+          accessibilityState={{ selected: scriptPaused }}
+          style={styles.pauseButton}
+        >
+          {({ pressed }) => (
+            <View
+              style={[
+                styles.pauseChip,
+                scriptPaused && styles.pauseChipPaused,
+                pressed && styles.pauseButtonPressed,
+              ]}
+            >
+              <Ionicons
+                name={scriptPaused ? 'play' : 'pause'}
+                size={15}
+                color={scriptPaused ? colors.pause : colors.text}
+              />
+            </View>
+          )}
+        </Pressable>
+      ) : null}
 
       <View
         testID="script-viewport"
@@ -283,6 +335,35 @@ const styles = StyleSheet.create({
     height: 4,
     borderRadius: 2,
     backgroundColor: 'rgba(255, 255, 255, 0.38)',
+  },
+  pauseButton: {
+    // A 48x44 touch target in the top-right corner, fully inside the overlay
+    // so `overflow: hidden` cannot clip it; the visible chip sits inside.
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    width: 48,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pauseChip: {
+    width: 34,
+    height: 28,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(10, 11, 17, 0.72)',
+    borderWidth: 1,
+    borderColor: colors.overlayBorder,
+  },
+  pauseChipPaused: {
+    backgroundColor: 'rgba(255, 178, 36, 0.2)',
+    borderColor: 'rgba(255, 178, 36, 0.65)',
+  },
+  pauseButtonPressed: {
+    opacity: 0.7,
+    transform: [{ scale: 0.94 }],
   },
   viewport: {
     flex: 1,

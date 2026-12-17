@@ -9,6 +9,10 @@ export function useElapsedSeconds(startedAt: number | null, running: boolean): n
 
   useEffect(() => {
     if (startedAt === null || !running) return;
+    // Refresh at once when (re)starting, so a resumed timer never shows a
+    // stale value against a shifted start time.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(timer);
   }, [startedAt, running]);

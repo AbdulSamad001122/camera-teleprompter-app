@@ -18,6 +18,7 @@ import { PermissionScreen } from '../components/PermissionScreen';
 import { QualitySheet } from '../components/QualitySheet';
 import { ScriptDiagnosticsModal } from '../components/ScriptDiagnosticsModal';
 import { ScriptEditorModal } from '../components/ScriptEditorModal';
+import { SettingsSheet } from '../components/SettingsSheet';
 import { TeleprompterStage } from '../components/TeleprompterStage';
 import { Toast, type ToastData, type ToastTone } from '../components/Toast';
 import { TopBar } from '../components/TopBar';
@@ -31,9 +32,10 @@ import { clamp, clampFontSize, clampWpm, countWords } from '../engine/scrollEngi
 import { useAppIsActive } from '../hooks/useAppIsActive';
 import { useCameraVideoOutput } from '../hooks/useCameraVideoOutput';
 import { useSettings } from '../hooks/useSettings';
-import { useVideoRecording } from '../hooks/useVideoRecording';
+import { useVideoRecording, VIDEO_PAUSE_SUPPORTED } from '../hooks/useVideoRecording';
 import { GALLERY_ALBUM_NAME, type GallerySaveResult } from '../services/gallery';
 import { getScrollDiagnostics, updateScrollDiagnostics } from '../services/scrollDiagnostics';
+import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 
@@ -52,7 +54,13 @@ export function TeleprompterScreen() {
   const insets = useSafeAreaInsets();
   const appIsActive = useAppIsActive();
 
-  const { settings, hydrated, updateSettings } = useSettings();
+  const { settings, hydrated, updateSettings, saveSettingsNow } = useSettings();
+
+  // Flush any pending settings write when the app leaves the foreground, so a
+  // speed or size change made just before closing the app is never lost.
+  useEffect(() => {
+    if (!appIsActive) void saveSettingsNow();
+  }, [appIsActive, saveSettingsNow]);
 
   // ------------------------------------------------------------------ permissions
   const cameraPermission = useCameraPermission();
@@ -177,7 +185,8 @@ export function TeleprompterScreen() {
     [showToast],
   );
 
-  const { status, countdown, startedAt, start, stop, cancel } = useVideoRecording(videoOutput, {
+  const { status, countdown, startedAt, start, stop, cancel, setVideoPaused, videoPaused } =
+    useVideoRecording(videoOutput, {
     onSaved: handleSaved,
     onError: handleRecordingError,
   });
@@ -195,11 +204,39 @@ export function TeleprompterScreen() {
     setIsHolding(holding);
   }, []);
 
+  // Tap-to-pause from the overlay button: stays paused until tapped again.
+  // Works alongside the hold gesture; either one freezes the scroll.
+  const [scriptPaused, setScriptPaused] = useState(false);
+  const handleTogglePause = useCallback(() => {
+    setScriptPaused((current) => !current);
+    hapticSelection();
+  }, []);
+
+  // A pause toggled in one take must never carry over into the next one.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === 'idle') setScriptPaused(false);
+  }, [status]);
+
   const handleScrollFinished = useCallback(() => {
     showToast('End of script — still recording', 'info');
   }, [showToast]);
 
-  const paused = isRecording && isHolding;
+  // The hold gesture can be reversed in Settings: by default holding stops
+  // the script; in "hold to scroll" mode the script only moves while held.
+  // After the last line has scrolled past there is nothing left to hold for,
+  // so "hold to scroll" no longer counts letting go as a pause (the closing
+  // words keep recording and the end-of-script badge shows).
+  const holdStopsScript =
+    settings.holdMode === 'holdToScroll' ? !isHolding && !reachedEnd : isHolding;
+  const paused = isRecording && (holdStopsScript || scriptPaused);
+
+  // Optionally pause the video file together with the script, so the take
+  // leaves out the stopped parts. Resumes when the script resumes.
+  const pauseVideo = paused && settings.pauseVideoWithScript;
+  useEffect(() => {
+    setVideoPaused(pauseVideo);
+  }, [pauseVideo, setVideoPaused]);
 
   useEffect(() => {
     updateScrollDiagnostics({ status, holding: isHolding, paused });
@@ -209,6 +246,9 @@ export function TeleprompterScreen() {
   const [scriptOpen, setScriptOpen] = useState(false);
   const [fontSizeOpen, setFontSizeOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const openSettingsSheet = useCallback(() => setSettingsOpen(true), []);
+  const closeSettingsSheet = useCallback(() => setSettingsOpen(false), []);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const openScript = useCallback(() => setScriptOpen(true), []);
   const closeScript = useCallback(() => setScriptOpen(false), []);
@@ -233,6 +273,19 @@ export function TeleprompterScreen() {
     (fontSize: number) => updateSettings({ fontSize: clampFontSize(fontSize) }),
     [updateSettings],
   );
+  // Release of a slider (or a font step button) writes straight to storage
+  // instead of waiting for the debounce.
+  const handleSettingsCommit = useCallback(() => {
+    void saveSettingsNow();
+  }, [saveSettingsNow]);
+  const handleFontStep = useCallback(
+    (delta: number) => {
+      updateSettings({ fontSize: clampFontSize(settings.fontSize + delta) });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [settings.fontSize, updateSettings, saveSettingsNow],
+  );
   const handleOverlayPositionChange = useCallback(
     (overlayPosition: number) => updateSettings({ overlayPosition: clamp(overlayPosition, 0, 1) }),
     [updateSettings],
@@ -252,6 +305,22 @@ export function TeleprompterScreen() {
     },
     [updateSettings],
   );
+  const handleHoldModeChange = useCallback(
+    (holdMode: HoldMode) => {
+      updateSettings({ holdMode });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handlePauseVideoChange = useCallback(
+    (pauseVideoWithScript: boolean) => {
+      updateSettings({ pauseVideoWithScript });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
   const handleFlipCamera = useCallback(() => {
     setFacing((current) => (current === 'front' ? 'back' : 'front'));
     hapticSelection();
@@ -262,6 +331,7 @@ export function TeleprompterScreen() {
     } else if (status === 'idle') {
       // A stale hold flag from an earlier idle touch must never pause a new take.
       setIsHolding(false);
+      setScriptPaused(false);
       start();
     }
   }, [status, start, stop]);
@@ -347,11 +417,13 @@ export function TeleprompterScreen() {
           status={status}
           startedAt={startedAt}
           paused={paused}
+          videoPaused={videoPaused}
           reachedEnd={reachedEnd}
           qualityLabel={preset.label}
           locked={locked}
           canFlip={canFlip}
           onOpenQuality={openQuality}
+          onOpenSettings={openSettingsSheet}
           onFlipCamera={handleFlipCamera}
           onOpenDiagnostics={openDiagnostics}
         />
@@ -363,8 +435,9 @@ export function TeleprompterScreen() {
           position={settings.overlayPosition}
           onPositionChange={handleOverlayPositionChange}
           dragEnabled={!locked}
-          isHolding={paused}
           paused={paused}
+          scriptPaused={scriptPaused}
+          onTogglePause={handleTogglePause}
           recording={isRecording}
           onReachedEndChange={setReachedEnd}
           onScrollFinished={handleScrollFinished}
@@ -373,11 +446,16 @@ export function TeleprompterScreen() {
         <ControlBar
           wpm={settings.wpm}
           onWpmChange={handleWpmChange}
+          onSettingsCommit={handleSettingsCommit}
           fontSize={settings.fontSize}
           onOpenFontSize={openFontSize}
+          onFontStep={handleFontStep}
           onOpenScript={openScript}
           status={status}
           paused={paused}
+          scriptPaused={scriptPaused}
+          holdMode={settings.holdMode}
+          videoPaused={videoPaused}
           reachedEnd={reachedEnd}
           hasScript={hasScript}
           recordDisabled={!appIsActive}
@@ -402,6 +480,7 @@ export function TeleprompterScreen() {
         visible={fontSizeOpen}
         fontSize={settings.fontSize}
         onChange={handleFontSizeChange}
+        onCommit={handleSettingsCommit}
         onClose={closeFontSize}
       />
       <QualitySheet
@@ -411,6 +490,15 @@ export function TeleprompterScreen() {
         cameraName={device.localizedName}
         onSelect={handleSelectQuality}
         onClose={closeQuality}
+      />
+      <SettingsSheet
+        visible={settingsOpen}
+        holdMode={settings.holdMode}
+        pauseVideoWithScript={settings.pauseVideoWithScript}
+        videoPauseSupported={VIDEO_PAUSE_SUPPORTED}
+        onHoldModeChange={handleHoldModeChange}
+        onPauseVideoChange={handlePauseVideoChange}
+        onClose={closeSettingsSheet}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />
     </View>

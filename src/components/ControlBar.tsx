@@ -3,7 +3,14 @@ import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { isRecordingLocked, type RecordingStatus } from '../engine/recordingMachine';
-import { WPM_MAX, WPM_MIN, WPM_STEP } from '../engine/scrollEngine';
+import {
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  WPM_MAX,
+  WPM_MIN,
+  WPM_STEP,
+} from '../engine/scrollEngine';
+import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, shadows } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 import { RecordButton } from './RecordButton';
@@ -12,11 +19,21 @@ import { Slider } from './Slider';
 export interface ControlBarProps {
   wpm: number;
   onWpmChange: (wpm: number) => void;
+  /** Called when a speed drag ends, so the value is saved immediately. */
+  onSettingsCommit?: () => void;
   fontSize: number;
   onOpenFontSize: () => void;
+  /** Change the font size by a step (used by A−/A+ while a take is running). */
+  onFontStep: (delta: number) => void;
   onOpenScript: () => void;
   status: RecordingStatus;
   paused: boolean;
+  /** True when the pause came from the overlay's tap-to-pause button. */
+  scriptPaused: boolean;
+  /** What holding the screen does (from Settings). */
+  holdMode: HoldMode;
+  /** True while the video file itself is paused along with the script. */
+  videoPaused: boolean;
   reachedEnd: boolean;
   hasScript: boolean;
   recordDisabled: boolean;
@@ -26,27 +43,52 @@ export interface ControlBarProps {
   onEnableMic: () => void;
 }
 
+/** Points added or removed by one tap on A− / A+ during a take. */
+export const FONT_STEP = 2;
+
+/**
+ * Speed and font size can be adjusted from before the countdown until the
+ * take stops; they are only locked while the file is being finalised.
+ */
+export function canAdjustLive(status: RecordingStatus): boolean {
+  return status !== 'stopping' && status !== 'saving';
+}
+
 function hintFor(
   status: RecordingStatus,
   hasScript: boolean,
   paused: boolean,
+  scriptPaused: boolean,
+  holdMode: HoldMode,
+  videoPaused: boolean,
   reachedEnd: boolean,
 ): string {
+  const holdToScroll = holdMode === 'holdToScroll';
+  const videoNote = videoPaused ? ' · video paused' : '';
   switch (status) {
     case 'countdown':
       return 'Get ready — recording starts in a moment';
     case 'starting':
       return 'Starting the recorder…';
     case 'recording':
-      if (paused) return 'Paused — release to resume scrolling';
+      if (scriptPaused) return `Script stopped${videoNote} — tap ▶ on the script to resume`;
+      if (paused) {
+        return holdToScroll
+          ? `Stopped${videoNote} — hold anywhere to scroll`
+          : `Paused${videoNote} — release to resume scrolling`;
+      }
       if (reachedEnd) return 'End of script — recording continues';
-      return 'Hold anywhere to pause · release to resume';
+      return holdToScroll
+        ? 'Scrolling — release to stop · or tap ❚❚ on the script'
+        : 'Hold to pause · or tap ❚❚ on the script to stop it';
     case 'stopping':
     case 'saving':
       return 'Saving to your gallery…';
     default:
       return hasScript
-        ? 'Hold anywhere to pause scrolling'
+        ? holdToScroll
+          ? 'Hold anywhere to scroll the script'
+          : 'Hold anywhere to pause scrolling'
         : 'Add a script, then record with a 3-second countdown';
   }
 }
@@ -60,40 +102,49 @@ interface SideControlProps {
 }
 
 function SideControl({ onPress, disabled, accessibilityLabel, testID, children }: SideControlProps) {
+  // The wrapper always claims the touch. A disabled Pressable does not, and
+  // without this a tap on a dimmed button (A+ at the maximum size, or while
+  // saving) would fall through to the HoldLayer and pause the script.
   return (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      pointerEvents={disabled ? 'none' : 'auto'}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityState={{ disabled }}
-      hitSlop={4}
-      testID={testID}
-      style={({ pressed }) => [
-        styles.sideButton,
-        disabled && styles.sideButtonDisabled,
-        pressed && !disabled && styles.sideButtonPressed,
-      ]}
-    >
-      {children}
-    </Pressable>
+    <View onStartShouldSetResponder={() => true} testID={`${testID}-guard`}>
+      <Pressable
+        onPress={onPress}
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityState={{ disabled }}
+        hitSlop={4}
+        testID={testID}
+        style={({ pressed }) => [
+          styles.sideButton,
+          disabled && styles.sideButtonDisabled,
+          pressed && !disabled && styles.sideButtonPressed,
+        ]}
+      >
+        {children}
+      </Pressable>
+    </View>
   );
 }
 
 /**
  * Bottom glass panel: WPM speed slider, capture controls and a contextual
- * hint. Settings buttons are locked during a take so the scroll and camera
- * configuration stay stable while recording.
+ * hint. Speed and font size stay adjustable during a take (A−/A+ replace the
+ * Aa and Script buttons); editing the script itself is only possible while idle.
  */
 export function ControlBar({
   wpm,
   onWpmChange,
+  onSettingsCommit,
   fontSize,
   onOpenFontSize,
+  onFontStep,
   onOpenScript,
   status,
   paused,
+  scriptPaused,
+  holdMode,
+  videoPaused,
   reachedEnd,
   hasScript,
   recordDisabled,
@@ -102,7 +153,16 @@ export function ControlBar({
   onEnableMic,
 }: ControlBarProps) {
   const locked = isRecordingLocked(status);
-  const hint = hintFor(status, hasScript, paused, reachedEnd);
+  const adjustable = canAdjustLive(status);
+  const hint = hintFor(
+    status,
+    hasScript,
+    paused,
+    scriptPaused,
+    holdMode,
+    videoPaused,
+    reachedEnd,
+  );
   const showMicNotice = micPermissionMissing && status === 'idle';
 
   return (
@@ -139,8 +199,11 @@ export function ControlBar({
             max={WPM_MAX}
             step={WPM_STEP}
             onChange={onWpmChange}
-            onSlidingComplete={() => hapticSelection()}
-            disabled={locked}
+            onSlidingComplete={() => {
+              hapticSelection();
+              onSettingsCommit?.();
+            }}
+            disabled={!adjustable}
             accessibilityLabel="Scroll speed"
             formatValue={(value) => `${value} words per minute`}
             testID="wpm-slider"
@@ -149,25 +212,51 @@ export function ControlBar({
         </View>
 
         <View style={styles.transportRow} pointerEvents="box-none">
-          <SideControl
-            onPress={onOpenFontSize}
-            disabled={locked}
-            accessibilityLabel={`Script font size, currently ${fontSize}`}
-            testID="font-size-button"
-          >
-            <Text style={styles.aaLabel}>Aa</Text>
-          </SideControl>
+          {locked ? (
+            // During a take the font sheet would cover the script, so the side
+            // buttons become inline size steppers that apply instantly.
+            <SideControl
+              onPress={() => onFontStep(-FONT_STEP)}
+              disabled={!adjustable || fontSize <= FONT_SIZE_MIN}
+              accessibilityLabel={`Smaller script text, currently ${fontSize}`}
+              testID="font-decrease-button"
+            >
+              <Text style={styles.stepLabel}>A−</Text>
+              <Text style={styles.stepValue}>{fontSize}</Text>
+            </SideControl>
+          ) : (
+            <SideControl
+              onPress={onOpenFontSize}
+              disabled={false}
+              accessibilityLabel={`Script font size, currently ${fontSize}`}
+              testID="font-size-button"
+            >
+              <Text style={styles.aaLabel}>Aa</Text>
+            </SideControl>
+          )}
 
           <RecordButton status={status} onPress={onRecordPress} recordDisabled={recordDisabled} />
 
-          <SideControl
-            onPress={onOpenScript}
-            disabled={locked}
-            accessibilityLabel="Edit script"
-            testID="script-button"
-          >
-            <Ionicons name="create-outline" size={22} color={colors.text} />
-          </SideControl>
+          {locked ? (
+            <SideControl
+              onPress={() => onFontStep(FONT_STEP)}
+              disabled={!adjustable || fontSize >= FONT_SIZE_MAX}
+              accessibilityLabel={`Larger script text, currently ${fontSize}`}
+              testID="font-increase-button"
+            >
+              <Text style={styles.stepLabelLarge}>A+</Text>
+              <Text style={styles.stepValue}>{fontSize}</Text>
+            </SideControl>
+          ) : (
+            <SideControl
+              onPress={onOpenScript}
+              disabled={false}
+              accessibilityLabel="Edit script"
+              testID="script-button"
+            >
+              <Ionicons name="create-outline" size={22} color={colors.text} />
+            </SideControl>
+          )}
         </View>
 
         <View style={styles.hintWrap} pointerEvents="none">
@@ -284,6 +373,24 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontWeight: '700',
     letterSpacing: -0.3,
+  },
+  stepLabel: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '800',
+    lineHeight: 18,
+  },
+  stepLabelLarge: {
+    color: colors.text,
+    fontSize: 19,
+    fontWeight: '800',
+    lineHeight: 22,
+  },
+  stepValue: {
+    color: colors.textMuted,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   hintWrap: {
     marginTop: 8,

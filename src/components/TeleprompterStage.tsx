@@ -17,8 +17,11 @@ export interface TeleprompterStageProps {
   position: number;
   onPositionChange: (position: number) => void;
   dragEnabled: boolean;
-  isHolding: boolean;
+  /** True while scrolling is paused (screen held or overlay button toggled). */
   paused: boolean;
+  /** True when the overlay's pause button is the active pause. */
+  scriptPaused: boolean;
+  onTogglePause: () => void;
   recording: boolean;
   onReachedEndChange: (reachedEnd: boolean) => void;
   onScrollFinished: () => void;
@@ -52,8 +55,9 @@ export function TeleprompterStage({
   position,
   onPositionChange,
   dragEnabled,
-  isHolding,
   paused,
+  scriptPaused,
+  onTogglePause,
   recording,
   onReachedEndChange,
   onScrollFinished,
@@ -144,8 +148,9 @@ export function TeleprompterStage({
           topOffset={overlayTop}
           dragHandlers={dragHandlers}
           wpm={wpm}
-          isHolding={isHolding}
           paused={paused}
+          scriptPaused={scriptPaused}
+          onTogglePause={onTogglePause}
           recording={recording}
           dragEnabled={dragEnabled}
           onReachedEndChange={onReachedEndChange}

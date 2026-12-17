@@ -27,6 +27,8 @@ export type RecordingAction =
   | { type: 'CANCEL_COUNTDOWN' }
   | { type: 'BEGIN_START' }
   | { type: 'STARTED'; at: number }
+  /** Move the start time forward by a paused span so the timer skips it. */
+  | { type: 'SHIFT_START'; by: number }
   | { type: 'STOP' }
   | { type: 'FINALIZE' }
   | { type: 'FINISHED' }
@@ -56,6 +58,10 @@ export function recordingReducer(state: RecordingState, action: RecordingAction)
     case 'BEGIN_START': {
       if (state.status !== 'countdown' || state.countdown !== 0) return state;
       return { status: 'starting', countdown: null, startedAt: null };
+    }
+    case 'SHIFT_START': {
+      if (state.startedAt === null || !(action.by > 0)) return state;
+      return { ...state, startedAt: state.startedAt + action.by };
     }
     case 'STARTED': {
       if (state.status !== 'starting') return state;

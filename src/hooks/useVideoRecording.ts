@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { Platform } from 'react-native';
 import type { CameraVideoOutput } from 'react-native-vision-camera';
 
 import {
@@ -26,7 +27,38 @@ export interface VideoRecordingController {
   cancel: () => void;
   /** Stop the active take; ignored unless actually recording. */
   stop: () => void;
+  /**
+   * Pause or resume the video file itself (same file, paused part is left
+   * out). Idempotent and safe to call on every render; ignored unless a take
+   * is recording.
+   */
+  setVideoPaused: (paused: boolean) => void;
+  /** True while the native recorder is paused. */
+  videoPaused: boolean;
 }
+
+/** Retries for a pause/resume request the recorder rejected (e.g. not started yet). */
+const PAUSE_RETRY_MS = 400;
+const PAUSE_MAX_RETRIES = 8;
+/** Minimum video recorded after a confirmed start before the first pause. */
+export const MIN_RECORDED_BEFORE_PAUSE_MS = 1000;
+/**
+ * If the native start promise never settles (seen on some devices), allow a
+ * pause anyway after this long, since the recorder is running by then.
+ */
+export const NATIVE_START_GRACE_MS = 2000;
+
+/**
+ * VisionCamera can pause a recording on Android, and on iOS only from iOS 18.
+ */
+export function isVideoPauseSupported(os: string, version: unknown): boolean {
+  if (os !== 'ios') return true;
+  const major = Number.parseInt(String(version), 10);
+  // Unknown version: try it; the retry cap stops if the recorder refuses.
+  return !Number.isFinite(major) || major >= 18;
+}
+
+export const VIDEO_PAUSE_SUPPORTED = isVideoPauseSupported(Platform.OS, Platform.Version);
 
 /**
  * Owns the recording lifecycle: 3-2-1 countdown, VisionCamera recorder
@@ -48,6 +80,22 @@ export function useVideoRecording(
   const stopRequestedRef = useRef(false);
   const mountedRef = useRef(true);
 
+  // Video pause state: what the screen wants vs. what the recorder is in.
+  const [videoPaused, setVideoPausedState] = useState(false);
+  const wantPausedRef = useRef(false);
+  const isPausedRef = useRef(false);
+  const pauseBusyRef = useRef(false);
+  const pausedAtRef = useRef<number | null>(null);
+  // One timer for both retries and "not ready yet" waits; always replaced.
+  const pauseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Set when retries ran out; pausing is skipped for the rest of the take.
+  const pauseGaveUpRef = useRef(false);
+  // When the take went live, and whether the native start was confirmed.
+  const liveSinceRef = useRef<number | null>(null);
+  const nativeStartedRef = useRef(false);
+  // Lets the async pause/resume callbacks re-run the latest sync function.
+  const syncRef = useRef<(retriesLeft?: number) => void>(() => {});
+
   // Keep latest values reachable from async native callbacks.
   useEffect(() => {
     stateRef.current = state;
@@ -63,6 +111,143 @@ export function useVideoRecording(
       attemptRef.current += 1;
     };
   }, []);
+
+  const clearPauseTimer = useCallback(() => {
+    if (pauseTimerRef.current) {
+      clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+  }, []);
+
+  const schedulePauseSync = useCallback(
+    (delayMs: number, retriesLeft?: number) => {
+      clearPauseTimer();
+      pauseTimerRef.current = setTimeout(() => {
+        pauseTimerRef.current = null;
+        syncRef.current(retriesLeft);
+      }, delayMs);
+    },
+    [clearPauseTimer],
+  );
+
+  const resetVideoPause = useCallback(() => {
+    wantPausedRef.current = false;
+    isPausedRef.current = false;
+    pausedAtRef.current = null;
+    pauseGaveUpRef.current = false;
+    // `liveSinceRef` / `nativeStartedRef` are per take and owned by
+    // `beginTake`. Resetting them here raced the take start: this effect can
+    // run after the take went live, which left the pause waiting forever.
+    clearPauseTimer();
+    if (mountedRef.current) setVideoPausedState(false);
+  }, [clearPauseTimer]);
+
+  // Drive the native recorder towards `wantPausedRef`, one request at a time.
+  const syncVideoPause = useCallback(
+    (retriesLeft: number = PAUSE_MAX_RETRIES) => {
+      if (!VIDEO_PAUSE_SUPPORTED || pauseGaveUpRef.current || pauseBusyRef.current) return;
+      const recorder = recorderRef.current;
+      if (!recorder || stateRef.current.status !== 'recording' || stopRequestedRef.current) return;
+      const want = wantPausedRef.current;
+      if (want === isPausedRef.current) {
+        clearPauseTimer();
+        return;
+      }
+
+      // Never pause before the recorder has really started and written some
+      // video: pausing a recording with no frames yet can leave no valid file
+      // (Android) or be silently ignored (iOS).
+      if (want) {
+        const now = Date.now();
+        // Fall back to the reducer's start time; never to "now", which would
+        // push the ready time forward on every check.
+        const liveSince = liveSinceRef.current ?? stateRef.current.startedAt ?? 0;
+        const readyAt = nativeStartedRef.current
+          ? liveSince + MIN_RECORDED_BEFORE_PAUSE_MS
+          : liveSince + NATIVE_START_GRACE_MS;
+        if (now < readyAt) {
+          schedulePauseSync(readyAt - now, retriesLeft);
+          return;
+        }
+      }
+
+      clearPauseTimer();
+      const attempt = attemptRef.current;
+      pauseBusyRef.current = true;
+      let succeeded = false;
+      if (__DEV__) console.log(`[recording] ${want ? 'pausing' : 'resuming'} the video…`);
+      // Wrapped so a synchronous throw from the native call is handled like a
+      // rejected promise instead of escaping into React.
+      void Promise.resolve()
+        .then(() => (want ? recorder.pauseRecording() : recorder.resumeRecording()))
+        .then(() => {
+          if (attempt !== attemptRef.current || !mountedRef.current) return;
+          succeeded = true;
+          if (__DEV__) console.log(`[recording] video ${want ? 'paused' : 'resumed'}`);
+          isPausedRef.current = want;
+          setVideoPausedState(want);
+          const now = Date.now();
+          if (want) {
+            pausedAtRef.current = now;
+          } else if (pausedAtRef.current !== null) {
+            // Skip the paused span on the REC timer, like the video does.
+            dispatch({ type: 'SHIFT_START', by: now - pausedAtRef.current });
+            pausedAtRef.current = null;
+          }
+        })
+        .catch((error: unknown) => {
+          if (attempt !== attemptRef.current || !mountedRef.current) return;
+          console.warn(`[recording] Could not ${want ? 'pause' : 'resume'} the video.`, error);
+          if (retriesLeft > 0) {
+            schedulePauseSync(PAUSE_RETRY_MS, retriesLeft - 1);
+          } else {
+            // Stop hammering the native recorder; the script still pauses.
+            pauseGaveUpRef.current = true;
+          }
+        })
+        .finally(() => {
+          pauseBusyRef.current = false;
+          // The wish may have flipped while a successful request was in flight.
+          if (
+            succeeded &&
+            attempt === attemptRef.current &&
+            mountedRef.current &&
+            wantPausedRef.current !== isPausedRef.current
+          ) {
+            syncRef.current();
+          }
+        });
+    },
+    [clearPauseTimer, schedulePauseSync],
+  );
+
+  useEffect(() => {
+    syncRef.current = syncVideoPause;
+  }, [syncVideoPause]);
+
+  const setVideoPaused = useCallback(
+    (paused: boolean) => {
+      if (wantPausedRef.current === paused && pauseTimerRef.current) return;
+      wantPausedRef.current = paused;
+      // A fresh wish replaces any pending retry or wait.
+      clearPauseTimer();
+      syncVideoPause();
+    },
+    [clearPauseTimer, syncVideoPause],
+  );
+
+  // A new take always starts unpaused; also covers failures and saves.
+  useEffect(() => {
+    if (state.status !== 'recording') resetVideoPause();
+    else syncVideoPause();
+  }, [state.status, resetVideoPause, syncVideoPause]);
+
+  useEffect(
+    () => () => {
+      if (pauseTimerRef.current) clearTimeout(pauseTimerRef.current);
+    },
+    [],
+  );
 
   const failTake = useCallback((message: string, error: unknown) => {
     attemptRef.current += 1;
@@ -111,6 +296,8 @@ export function useVideoRecording(
 
     startingRef.current = true;
     const attempt = attemptRef.current;
+    liveSinceRef.current = null;
+    nativeStartedRef.current = false;
     dispatch({ type: 'BEGIN_START' });
 
     try {
@@ -138,9 +325,15 @@ export function useVideoRecording(
       // scrolling. A genuine start failure still rejects below and resets.
       if (!mountedRef.current || attempt !== attemptRef.current) return;
       startingRef.current = false;
+      liveSinceRef.current = Date.now();
       dispatch({ type: 'STARTED', at: Date.now() });
       hapticSuccess();
       await startPromise;
+      if (attempt === attemptRef.current && mountedRef.current) {
+        if (__DEV__) console.log('[recording] native recording started');
+        nativeStartedRef.current = true;
+        syncRef.current();
+      }
     } catch (error) {
       if (attempt === attemptRef.current) {
         failTake('Couldn’t start recording. Please try again.', error);
@@ -199,5 +392,7 @@ export function useVideoRecording(
     start,
     cancel,
     stop,
+    setVideoPaused,
+    videoPaused,
   };
 }

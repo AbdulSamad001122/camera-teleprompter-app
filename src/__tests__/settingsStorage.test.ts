@@ -19,8 +19,23 @@ describe('sanitizeSettings', () => {
       fontSize: 40,
       overlayPosition: 0.3,
       qualityId: '4k30',
+      holdMode: 'holdToScroll',
+      pauseVideoWithScript: false,
     };
     expect(sanitizeSettings(input)).toEqual(input);
+  });
+
+  it('defaults to hold-to-pause with the video pausing along with the script', () => {
+    expect(DEFAULT_SETTINGS.holdMode).toBe('holdToPause');
+    expect(DEFAULT_SETTINGS.pauseVideoWithScript).toBe(true);
+    // Older saved settings without the new fields get the defaults.
+    const legacy = sanitizeSettings({ script: 'x', wpm: 150 });
+    expect(legacy.holdMode).toBe('holdToPause');
+    expect(legacy.pauseVideoWithScript).toBe(true);
+    // Malformed values fall back too.
+    const bad = sanitizeSettings({ holdMode: 'sideways', pauseVideoWithScript: 'yes' });
+    expect(bad.holdMode).toBe('holdToPause');
+    expect(bad.pauseVideoWithScript).toBe(true);
   });
 
   it('returns defaults for non-object payloads', () => {

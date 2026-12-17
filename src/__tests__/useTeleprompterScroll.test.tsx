@@ -17,7 +17,7 @@ function makeProps(overrides: Partial<TeleprompterScrollOptions> = {}): Teleprom
     wpm: 120,
     scrollableHeight: 600, // 12 px/s -> 0.384 px per tick
     isActive: true,
-    isHolding: false,
+    isPaused: false,
     onFinished: jest.fn(),
     ...overrides,
   };
@@ -85,11 +85,11 @@ describe('useTeleprompterScroll', () => {
     });
 
     await ticks(5); // 0.16 s -> 1.92 px
-    await rerender({ ...props, isHolding: true });
+    await rerender({ ...props, isPaused: true });
     await ticks(40); // held: no movement
     expect(offsetOf(result)).toBeCloseTo(5 * tickDistance(12), 5);
 
-    await rerender({ ...props, isHolding: false });
+    await rerender({ ...props, isPaused: false });
     await ticks(5); // +1.92 px, continuing from the same place
     expect(offsetOf(result)).toBeCloseTo(10 * tickDistance(12), 5);
   });
@@ -152,26 +152,67 @@ describe('useTeleprompterScroll', () => {
     expect(result.current.reachedEnd).toBe(false);
   });
 
-  it('recomputes speed when WPM changes and clamps to a shorter scroll range', async () => {
+  it('applies a WPM change from that moment on without re-pricing the distance already read', async () => {
     const props = makeProps();
     const { result, rerender } = await renderHook(useTeleprompterScroll, {
       initialProps: props,
     });
 
-    await ticks(25); // 0.8 s -> 9.6 px
+    await ticks(25); // 0.8 s at 12 px/s -> 9.6 px
     expect(offsetOf(result)).toBeCloseTo(9.6, 5);
 
-    // The offset is derived from elapsed time, so doubling the WPM doubles the
-    // pixel speed for the whole take: 0.96 s (30 ticks) at 24 px/s = 23.04 px.
+    // Doubling the WPM mid-take only speeds up what follows: the next 5 ticks
+    // (0.16 s) run at 24 px/s, and the 9.6 px already scrolled stays put.
     const faster = { ...props, wpm: 240 };
     await rerender(faster);
+    expect(offsetOf(result)).toBeCloseTo(9.6, 5);
     await ticks(5);
-    expect(offsetOf(result)).toBeCloseTo(23.04, 5);
+    expect(offsetOf(result)).toBeCloseTo(9.6 + 5 * tickDistance(24), 5);
 
-    // A layout change that shortens the scroll range pulls the offset back.
-    const shorter = { ...faster, scrollableHeight: 8 };
-    await rerender(shorter);
-    expect(offsetOf(result)).toBe(8);
+    // Slowing down again slows the pace without jumping backwards.
+    const before = offsetOf(result);
+    await rerender({ ...faster, wpm: 60 });
+    await ticks(5);
+    expect(offsetOf(result)).toBeCloseTo(before + 5 * tickDistance(6), 5);
+  });
+
+  it('keeps the same relative reading position when the scroll range changes mid-take', async () => {
+    const props = makeProps();
+    const { result, rerender } = await renderHook(useTeleprompterScroll, {
+      initialProps: props,
+    });
+
+    await ticks(25); // 9.6 px of a 600 px range (1.6%)
+    expect(offsetOf(result)).toBeCloseTo(9.6, 5);
+
+    // A bigger font doubles the scroll range; the offset doubles with it so
+    // the same line stays at the reading position.
+    await rerender({ ...props, scrollableHeight: 1200 });
+    expect(offsetOf(result)).toBeCloseTo(19.2, 5);
+
+    // A smaller font shrinks the range; the offset shrinks proportionally and
+    // never ends up past the new end.
+    await rerender({ ...props, scrollableHeight: 300 });
+    expect(offsetOf(result)).toBeCloseTo(4.8, 5);
+    expect(result.current.reachedEnd).toBe(false);
+  });
+
+  it('keeps the reading position when the range drops to zero and comes back', async () => {
+    const props = makeProps();
+    const { result, rerender } = await renderHook(useTeleprompterScroll, {
+      initialProps: props,
+    });
+    await ticks(25); // 9.6 px of 600 px
+    expect(offsetOf(result)).toBeCloseTo(9.6, 5);
+
+    // A small font makes the whole script fit: nothing to scroll.
+    await rerender({ ...props, scrollableHeight: 0 });
+    await ticks(10);
+
+    // Growing the font again restores the same relative position (1.6%).
+    await rerender({ ...props, scrollableHeight: 1200 });
+    expect(offsetOf(result)).toBeCloseTo(19.2, 5);
+    expect(result.current.reachedEnd).toBe(false);
   });
 
   it('never stalls or jumps when ticks arrive late', async () => {

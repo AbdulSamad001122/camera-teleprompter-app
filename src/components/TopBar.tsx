@@ -11,12 +11,15 @@ export interface TopBarProps {
   status: RecordingStatus;
   startedAt: number | null;
   paused: boolean;
+  /** True while the video file itself is paused; the timer freezes. */
+  videoPaused?: boolean;
   reachedEnd: boolean;
   qualityLabel: string;
   /** True whenever the UI is locked (countdown, recording, saving). */
   locked: boolean;
   canFlip: boolean;
   onOpenQuality: () => void;
+  onOpenSettings: () => void;
   onFlipCamera: () => void;
   /** Long-press on the brand mark opens the hidden scroll diagnostics. */
   onOpenDiagnostics: () => void;
@@ -58,15 +61,17 @@ export function TopBar({
   status,
   startedAt,
   paused,
+  videoPaused = false,
   reachedEnd,
   qualityLabel,
   locked,
   canFlip,
   onOpenQuality,
+  onOpenSettings,
   onFlipCamera,
   onOpenDiagnostics,
 }: TopBarProps) {
-  const elapsed = useElapsedSeconds(startedAt, status === 'recording');
+  const elapsed = useElapsedSeconds(startedAt, status === 'recording' && !videoPaused);
   const chip = buildChip(status, elapsed, paused, reachedEnd);
 
   return (
@@ -109,6 +114,14 @@ export function TopBar({
       </View>
 
       <View style={styles.actions} pointerEvents="box-none">
+        <IconButton
+          name="settings-outline"
+          onPress={onOpenSettings}
+          accessibilityLabel="Settings"
+          disabled={locked}
+          testID="settings-button"
+          style={styles.settingsButton}
+        />
         <PillButton
           label={qualityLabel}
           onPress={onOpenQuality}
@@ -200,5 +213,8 @@ const styles = StyleSheet.create({
   },
   flipButton: {
     marginLeft: 8,
+  },
+  settingsButton: {
+    marginRight: 8,
   },
 });

@@ -1,11 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import {
-  MAX_TICK_DELTA_MS,
-  SCROLL_TICK_MS,
-  offsetAfter,
-  wpmToPxPerSec,
-} from '../engine/scrollEngine';
+import { MAX_TICK_DELTA_MS, SCROLL_TICK_MS, wpmToPxPerSec } from '../engine/scrollEngine';
 
 export interface TeleprompterScrollOptions {
   wordCount: number;
@@ -13,8 +8,8 @@ export interface TeleprompterScrollOptions {
   scrollableHeight: number;
   /** True only while a take is being recorded. */
   isActive: boolean;
-  /** True while the user is holding the screen; the scroll freezes. */
-  isHolding: boolean;
+  /** True while scrolling is paused (screen held or pause toggle engaged). */
+  isPaused: boolean;
   /** Called once when the script reaches its end. */
   onFinished?: () => void;
 }
@@ -31,10 +26,14 @@ export interface TeleprompterScrollResult {
 /**
  * Drives the teleprompter text offset with plain React state.
  *
- * The offset is a pure function of how long the take has been scrolling for
- * (`offsetAfter`), recomputed on a short interval from the wall clock. Deriving
- * it from elapsed time instead of accumulating per tick means a late, dropped
- * or throttled tick can never stall the scroll or make it drift.
+ * Distance is accumulated tick by tick using the speed that is current on
+ * that tick, so changing WPM mid-take only changes the pace from that moment
+ * on (it never re-prices the distance already scrolled). Each tick's delta is
+ * capped so a late or throttled tick cannot make the script jump ahead.
+ *
+ * When the scrollable height changes mid-take (for example the user adjusts
+ * the font size while recording), the current offset is rescaled by the same
+ * ratio so the reading position stays at the same point in the script.
  *
  * Deliberately uses no animation library: the hook used to drive a Reanimated
  * shared value, and when that style update silently failed on device the text
@@ -47,7 +46,7 @@ export function useTeleprompterScroll({
   wpm,
   scrollableHeight,
   isActive,
-  isHolding,
+  isPaused,
   onFinished,
 }: TeleprompterScrollOptions): TeleprompterScrollResult {
   const [offset, setOffset] = useState(0);
@@ -69,13 +68,15 @@ export function useTeleprompterScroll({
     }
   }
 
-  // Milliseconds of scrolling accumulated in this take. Holding pauses the
-  // accumulation, so releasing continues from the same place.
-  const elapsedMsRef = useRef(0);
+  const offsetRef = useRef(0);
   const lastTickRef = useRef<number | null>(null);
   const onFinishedRef = useRef(onFinished);
-  const holdingRef = useRef(isHolding);
+  const pausedRef = useRef(isPaused);
   const metricsRef = useRef({ pxPerSec, maxOffset });
+  // Last non-zero scroll range. If a font change briefly makes the whole
+  // script fit (range 0), the next real range is rescaled from this one so
+  // the reader keeps their place.
+  const lastPositiveMaxRef = useRef(maxOffset > 0 ? maxOffset : 0);
   // Guarded in a ref, not by `reachedEnd`: the state update may land a tick
   // later, and `onFinished` must still fire exactly once per take.
   const finishedRef = useRef(false);
@@ -85,18 +86,35 @@ export function useTeleprompterScroll({
   }, [onFinished]);
 
   useEffect(() => {
-    holdingRef.current = isHolding;
-  }, [isHolding]);
+    pausedRef.current = isPaused;
+  }, [isPaused]);
 
-  useEffect(() => {
+  // Layout effect so the rescaled offset is committed before paint; a passive
+  // effect would draw one frame of re-sized text at the old pixel offset.
+  useLayoutEffect(() => {
+    const previousMax = lastPositiveMaxRef.current;
     metricsRef.current = { pxPerSec, maxOffset };
+    if (maxOffset > 0) lastPositiveMaxRef.current = maxOffset;
+
+    // Keep the same relative reading position when the text's scroll range
+    // changes (font size or layout). Without this, enlarging the font would
+    // jump the script backwards and shrinking it could leave the text past
+    // the end. Ignore sub-pixel layout jitter.
+    if (previousMax > 0 && maxOffset > 0 && Math.abs(maxOffset - previousMax) > 0.5) {
+      const rescaled = Math.min(Math.max((offsetRef.current * maxOffset) / previousMax, 0), maxOffset);
+      if (Math.abs(rescaled - offsetRef.current) > 0.01) {
+        offsetRef.current = rescaled;
+        setOffset(rescaled);
+      }
+    }
   }, [pxPerSec, maxOffset]);
 
   useEffect(() => {
     if (isActive) return;
-    elapsedMsRef.current = 0;
+    offsetRef.current = 0;
     lastTickRef.current = null;
     finishedRef.current = false;
+    lastPositiveMaxRef.current = metricsRef.current.maxOffset;
   }, [isActive]);
 
   const shouldScroll = isActive && !reachedEnd;
@@ -114,14 +132,19 @@ export function useTeleprompterScroll({
       const previous = lastTickRef.current ?? now;
       lastTickRef.current = now;
 
-      // Holding freezes the scroll without losing the reading position.
-      if (holdingRef.current) return;
+      // Pausing (hold or the overlay button) freezes the scroll without
+      // losing the reading position; paused ticks add no distance.
+      if (pausedRef.current) return;
 
       const metrics = metricsRef.current;
       if (metrics.maxOffset <= 0 || metrics.pxPerSec <= 0) return;
 
-      elapsedMsRef.current += Math.min(now - previous, MAX_TICK_DELTA_MS);
-      const next = offsetAfter(elapsedMsRef.current, metrics.pxPerSec, metrics.maxOffset);
+      const deltaMs = Math.min(Math.max(now - previous, 0), MAX_TICK_DELTA_MS);
+      const next = Math.min(
+        offsetRef.current + (metrics.pxPerSec * deltaMs) / 1000,
+        metrics.maxOffset,
+      );
+      offsetRef.current = next;
       setOffset(next);
 
       if (next >= metrics.maxOffset && !finishedRef.current) {
@@ -138,7 +161,7 @@ export function useTeleprompterScroll({
   }, [shouldScroll]);
 
   const reset = useCallback(() => {
-    elapsedMsRef.current = 0;
+    offsetRef.current = 0;
     lastTickRef.current = null;
     finishedRef.current = false;
     setOffset(0);

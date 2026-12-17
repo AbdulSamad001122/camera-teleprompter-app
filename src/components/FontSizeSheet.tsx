@@ -10,13 +10,21 @@ export interface FontSizeSheetProps {
   visible: boolean;
   fontSize: number;
   onChange: (fontSize: number) => void;
+  /** Called when a slider drag ends, so the size is saved immediately. */
+  onCommit?: () => void;
   onClose: () => void;
 }
 
 const PREVIEW_TEXT = 'Your script appears at this size while you read it.';
 
 /** Bottom sheet with a live preview and a slider for the script font size. */
-export function FontSizeSheet({ visible, fontSize, onChange, onClose }: FontSizeSheetProps) {
+export function FontSizeSheet({
+  visible,
+  fontSize,
+  onChange,
+  onCommit,
+  onClose,
+}: FontSizeSheetProps) {
   const clamped = clampFontSize(fontSize);
   const previewLineHeight = lineHeightFor(clamped);
 
@@ -49,7 +57,10 @@ export function FontSizeSheet({ visible, fontSize, onChange, onClose }: FontSize
           max={FONT_SIZE_MAX}
           step={1}
           onChange={onChange}
-          onSlidingComplete={() => hapticSelection()}
+          onSlidingComplete={() => {
+            hapticSelection();
+            onCommit?.();
+          }}
           accessibilityLabel="Script font size"
           formatValue={(value) => `${value} points`}
           testID="font-size-slider"
@@ -61,7 +72,7 @@ export function FontSizeSheet({ visible, fontSize, onChange, onClose }: FontSize
       </View>
 
       <Text style={styles.caption}>
-        Font size changes how large the script looks. Reading speed stays the same in words per minute.
+        Font size changes how large the script looks. Reading speed stays the same in words per minute. Your size is saved automatically and kept for next time. While recording, use A− and A+ next to the record button.
       </Text>
     </Sheet>
   );

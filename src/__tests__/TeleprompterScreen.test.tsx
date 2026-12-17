@@ -100,6 +100,8 @@ jest.mock('../services/gallery', () => ({
 interface FakeRecorder {
   startRecording: jest.Mock;
   stopRecording: jest.Mock;
+  pauseRecording: jest.Mock;
+  resumeRecording: jest.Mock;
   /** Simulate the native recorder delivering the finished file. */
   finish: (filePath?: string, reason?: string) => void;
   /** Simulate the native recorder failing mid-recording. */
@@ -121,6 +123,8 @@ function createFakeRecorder(): FakeRecorder {
       },
     ),
     stopRecording: jest.fn(async () => {}),
+    pauseRecording: jest.fn(async () => {}),
+    resumeRecording: jest.fn(async () => {}),
     finish: (filePath = '/cache/take-1.mp4', reason = 'stopped') => {
       finishedCallback?.(filePath, reason);
     },
@@ -605,16 +609,19 @@ describe('recording', () => {
 
     await fireEvent.press(screen.getByTestId('record-button'));
 
-    // Countdown: 3, 2, 1 with controls locked.
+    // Countdown: 3, 2, 1 with camera and script controls locked. Speed and
+    // font size stay adjustable (A−/A+ replace the Aa and Script buttons).
     expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
     expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
     expect(screen.getByTestId('quality-button')).toBeDisabled();
     expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
-    expect(screen.getByTestId('script-button')).toBeDisabled();
-    expect(screen.getByTestId('font-size-button')).toBeDisabled();
+    expect(screen.queryByTestId('script-button')).toBeNull();
+    expect(screen.queryByTestId('font-size-button')).toBeNull();
+    expect(screen.getByTestId('font-decrease-button')).toBeEnabled();
+    expect(screen.getByTestId('font-increase-button')).toBeEnabled();
     expect(screen.getByTestId('record-button')).toBeDisabled();
     expect(screen.getByTestId('wpm-slider').props.accessibilityState).toEqual(
-      expect.objectContaining({ disabled: true }),
+      expect.objectContaining({ disabled: false }),
     );
     expect(mockCreateRecorder).not.toHaveBeenCalled();
 
@@ -635,24 +642,26 @@ describe('recording', () => {
     expect(screen.getByTestId('record-button')).toBeEnabled();
     expect(screen.getByTestId('quality-button')).toBeDisabled();
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to pause · release to resume',
+      'Hold to pause · or tap ❚❚ on the script to stop it',
     );
 
-    // Holding the screen pauses scrolling and shows paused feedback.
+    // Holding the screen pauses scrolling and shows paused feedback. (Wait
+    // past the minimum recorded time so the video can pause too.)
+    await advance(1000);
     const holdLayer = screen.getByTestId('hold-layer');
     await fireEvent(holdLayer, 'responderGrant');
     expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
-    expect(screen.getByTestId('status-chip')).toHaveTextContent('Paused 0:00');
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('Paused 0:01');
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Paused — release to resume scrolling',
+      'Paused · video paused — release to resume scrolling',
     );
     expect(recorder.stopRecording).not.toHaveBeenCalled();
 
     await fireEvent(holdLayer, 'responderRelease');
     expect(screen.queryByTestId('paused-badge')).toBeNull();
-    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:01');
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to pause · release to resume',
+      'Hold to pause · or tap ❚❚ on the script to stop it',
     );
 
     // Stopping locks the controls and shows the saving state.
@@ -881,14 +890,20 @@ describe('touch controls', () => {
     expect(handle.props.pointerEvents).toBe('none');
   });
 
-  it('stops accepting slider touches once recording starts', async () => {
+  it('keeps the speed slider live while recording and locks it while saving', async () => {
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
     await pressRecordAndWaitForCountdownEnd();
 
     const slider = screen.getByTestId('wpm-slider');
-    // Disabled via accessibilityState and the responder refuses new touches.
-    expect(slider.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
+    expect(slider.props.accessibilityState).toEqual(expect.objectContaining({ disabled: false }));
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.getByTestId('wpm-slider').props.accessibilityState).toEqual(
+      expect.objectContaining({ disabled: true }),
+    );
+    expect(screen.getByTestId('font-decrease-button')).toBeDisabled();
+    expect(screen.getByTestId('font-increase-button')).toBeDisabled();
   });
 });
 
@@ -1073,5 +1088,474 @@ describe('scrolling during a take', () => {
 
     await fireEvent.press(screen.getByTestId('diagnostics-close'));
     expect(screen.queryByTestId('scroll-diagnostics')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Live adjustments, tap-to-pause and saved settings during a take
+// ---------------------------------------------------------------------------
+
+describe('adjusting a take while recording', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  async function renderMeasuredScript(): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  function offsetNow(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    return style.transform?.[0]?.translateY ?? 0;
+  }
+
+  function scriptFontSize(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-text').props.style as StyleProp<ViewStyle>,
+    ) as { fontSize?: number };
+    return style.fontSize ?? 0;
+  }
+
+  function lastSaved(): Record<string, unknown> {
+    return JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+  }
+
+  it('shows the pause button only during a take and toggles the script until tapped again', async () => {
+    await renderMeasuredScript();
+    expect(screen.queryByTestId('script-pause-button')).toBeNull();
+
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    const pauseButton = screen.getByTestId('script-pause-button');
+    expect(pauseButton.props.accessibilityLabel).toBe('Pause script');
+
+    // Tap to stop the script: it stays frozen without holding the screen.
+    await fireEvent.press(pauseButton);
+    const frozen = offsetNow();
+    expect(frozen).toBeLessThan(0);
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+      'Resume script',
+    );
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Script stopped · video paused — tap ▶ on the script to resume',
+    );
+    await advance(2000);
+    expect(offsetNow()).toBeCloseTo(frozen, 3);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+
+    // A hold-and-release while stopped must not restart the script.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(frozen, 3);
+
+    // Tapping again resumes from the same place.
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    await advance(100);
+    expect(offsetNow()).toBeLessThan(frozen);
+    expect(offsetNow()).toBeGreaterThan(frozen - 50);
+
+    // The hold gesture still works on its own.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    const held = offsetNow();
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(held, 3);
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+  });
+
+  it('does not carry a tapped pause into the next take', async () => {
+    await renderMeasuredScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+
+    mockSaveToGallery.mockResolvedValueOnce({ fileName: 'take-1.mp4', addedToAlbum: true });
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => {
+      recorder.finish('/cache/take-1.mp4');
+    });
+    expect(screen.queryByTestId('script-pause-button')).toBeNull();
+
+    recorder = createFakeRecorder();
+    mockCreateRecorder.mockReturnValue(recorder);
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe('Pause script');
+    await advance(500);
+    expect(offsetNow()).toBeLessThan(0);
+  });
+
+  it('changes font size with A−/A+ during a take, updates the script, and saves it', async () => {
+    await renderMeasuredScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(300);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await fireEvent.press(screen.getByTestId('font-increase-button'));
+    expect(scriptFontSize()).toBe(38);
+    expect(screen.getByTestId('font-increase-button')).toHaveTextContent(/38/);
+    // Saved straight away, without waiting for the debounce.
+    await act(async () => {});
+    expect(lastSaved().fontSize).toBe(38);
+
+    await fireEvent.press(screen.getByTestId('font-decrease-button'));
+    await fireEvent.press(screen.getByTestId('font-decrease-button'));
+    expect(scriptFontSize()).toBe(34);
+    await act(async () => {});
+    expect(lastSaved().fontSize).toBe(34);
+
+    // Recording keeps going the whole time.
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent(/REC/);
+  });
+
+  it('rescales the reading position in the same render as an A+ tap, before re-measuring', async () => {
+    await renderMeasuredScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    const before = offsetNow();
+    expect(before).toBeLessThan(0);
+
+    // No new layout event yet: the offset must already move with the font so
+    // the same line stays at the reading position (no flicker back).
+    await fireEvent.press(screen.getByTestId('font-increase-button'));
+    expect(scriptFontSize()).toBe(38);
+    expect(offsetNow()).toBeLessThan(before);
+  });
+
+  it('stops taps on a dimmed size button from reaching the hold-to-pause layer', async () => {
+    await seedSettings({ script: SCRIPT, fontSize: 60 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    expect(screen.getByTestId('font-increase-button')).toBeDisabled();
+    const guard = screen.getByTestId('font-increase-button-guard');
+    expect((guard.props.onStartShouldSetResponder as () => boolean)()).toBe(true);
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+  });
+
+  it('changes the speed during a take, scrolls at the new pace, and saves it', async () => {
+    await renderMeasuredScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    const atOldSpeed = offsetNow();
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    const slider = screen.getByTestId('wpm-slider');
+    for (let step = 0; step < 4; step += 1) {
+      await fireEvent(slider, 'accessibilityAction', { nativeEvent: { actionName: 'decrement' } });
+    }
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^100/);
+
+    // 1 s at 100 WPM covers 100/120 of what 1 s at 120 WPM covered.
+    const before = offsetNow();
+    await advance(1000);
+    const travelled = before - offsetNow();
+    expect(travelled).toBeCloseTo((-atOldSpeed * 100) / 120, -1);
+
+    await advance(300);
+    expect(lastSaved().wpm).toBe(100);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+  });
+
+  it('restores the saved speed and font size on the next launch', async () => {
+    await renderMeasuredScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await fireEvent.press(screen.getByTestId('font-increase-button'));
+    const slider = screen.getByTestId('wpm-slider');
+    await fireEvent(slider, 'accessibilityAction', { nativeEvent: { actionName: 'increment' } });
+    await advance(300);
+    screen.unmount();
+    const stored = JSON.parse(
+      (await AsyncStorage.getItem(SETTINGS_STORAGE_KEY)) ?? '{}',
+    ) as Record<string, unknown>;
+    expect(stored).toEqual(expect.objectContaining({ wpm: 125, fontSize: 38, script: SCRIPT }));
+
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^125/));
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    expect(scriptFontSize()).toBe(38);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Settings: reversed hold gesture and pausing the video with the script
+// ---------------------------------------------------------------------------
+
+describe('settings sheet', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  async function renderMeasured(extra: Record<string, unknown> = {}): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36, ...extra });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  function offsetNow(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    return style.transform?.[0]?.translateY ?? 0;
+  }
+
+  function stored(): Record<string, unknown> {
+    return JSON.parse(
+      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+    ) as Record<string, unknown>;
+  }
+
+  it('opens from the gear, shows the defaults, and saves changes straight away', async () => {
+    await renderMeasured();
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('settings-sheet')).toBeOnTheScreen();
+
+    // Defaults: hold to pause, video pauses with the script.
+    expect(screen.getByTestId('hold-mode-holdToPause').props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: true }),
+    );
+    expect(screen.getByTestId('pause-video-switch').props.value).toBe(true);
+
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+    await fireEvent.press(screen.getByTestId('hold-mode-holdToScroll'));
+    await act(async () => {});
+    expect(stored().holdMode).toBe('holdToScroll');
+    expect(screen.getByTestId('hold-mode-holdToScroll').props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: true }),
+    );
+
+    await fireEvent(screen.getByTestId('pause-video-switch'), 'valueChange', false);
+    await act(async () => {});
+    expect(stored().pauseVideoWithScript).toBe(false);
+    expect(screen.getByTestId('pause-video-switch').props.value).toBe(false);
+
+  });
+
+  it('shows the saved choices when the app starts again', async () => {
+    await renderMeasured({ holdMode: 'holdToScroll', pauseVideoWithScript: false });
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('hold-mode-holdToScroll').props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: true }),
+    );
+    expect(screen.getByTestId('pause-video-switch').props.value).toBe(false);
+  });
+
+  it('locks the settings button during a take', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('settings-button')).toBeDisabled();
+  });
+
+  it('by default pauses and resumes the video together with the script', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+
+    // Hold: script and video pause.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await act(async () => {});
+    expect(recorder.pauseRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(/video paused/);
+
+    // Release: both resume.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await act(async () => {});
+    expect(recorder.resumeRecording).toHaveBeenCalledTimes(1);
+
+    // The ❚❚ button pauses the video as well.
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await act(async () => {});
+    expect(recorder.pauseRecording).toHaveBeenCalledTimes(2);
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await act(async () => {});
+    expect(recorder.resumeRecording).toHaveBeenCalledTimes(2);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+  });
+
+  it('freezes the REC timer while the video is paused', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(2000);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:02');
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await act(async () => {});
+    await advance(5000);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('Paused 0:02');
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await act(async () => {});
+    await advance(1000);
+    expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:03');
+  });
+
+  it('only stops the script when "pause the video too" is off', async () => {
+    await renderMeasured({ pauseVideoWithScript: false });
+    await pressRecordAndWaitForCountdownEnd();
+
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await act(async () => {});
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await act(async () => {});
+
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+    expect(recorder.resumeRecording).not.toHaveBeenCalled();
+  });
+
+  it('in hold-to-scroll mode only scrolls while the screen is held', async () => {
+    await renderMeasured({ holdMode: 'holdToScroll', pauseVideoWithScript: false });
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(
+      'Hold anywhere to scroll the script',
+    );
+    await pressRecordAndWaitForCountdownEnd();
+
+    // Not holding: the script stays put.
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+
+    // Holding: it scrolls.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await advance(1000);
+    const moved = offsetNow();
+    expect(moved).toBeLessThan(0);
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+
+    // Releasing stops it again.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(moved, 3);
+  });
+
+  it('in hold-to-scroll mode pauses the video while not held, after a first second of video', async () => {
+    await renderMeasured({ holdMode: 'holdToScroll' });
+    await pressRecordAndWaitForCountdownEnd();
+    await act(async () => {});
+    // Not right away: a recording paused before any frame can fail to save.
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+    await advance(1000);
+    expect(recorder.pauseRecording).toHaveBeenCalledTimes(1);
+
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    await act(async () => {});
+    expect(recorder.resumeRecording).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('video pause safeguards', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  it('gives up after repeated pause failures instead of retrying forever', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    await seedSettings({ script: SCRIPT });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    recorder.pauseRecording.mockRejectedValue(new Error('only available on iOS 18'));
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    for (let i = 0; i < 40; i += 1) await advance(400);
+    const calls = recorder.pauseRecording.mock.calls.length;
+    expect(calls).toBeGreaterThan(1);
+    expect(calls).toBeLessThanOrEqual(9);
+    await advance(10000);
+    expect(recorder.pauseRecording.mock.calls.length).toBe(calls);
+    // The script itself still pauses.
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+  });
+
+  it('keeps recording after the end of the script in hold-to-scroll mode', async () => {
+    await seedSettings({ script: SCRIPT, wpm: 240, holdMode: 'holdToScroll' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    // Hold through the whole (short) script, then let go at the end.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    for (let i = 0; i < 6; i += 1) await advance(1000);
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await advance(2000);
+
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    expect(screen.getByTestId('finished-badge')).toBeOnTheScreen();
+    expect(recorder.resumeRecording.mock.calls.length).toBe(recorder.pauseRecording.mock.calls.length);
+  });
+});
+
+describe('isVideoPauseSupported', () => {
+  it('supports Android, iOS 18+, and unknown versions, but not older iOS', () => {
+    const { isVideoPauseSupported } = require('../hooks/useVideoRecording') as {
+      isVideoPauseSupported: (os: string, version: unknown) => boolean;
+    };
+    expect(isVideoPauseSupported('android', 30)).toBe(true);
+    expect(isVideoPauseSupported('ios', '18.1')).toBe(true);
+    expect(isVideoPauseSupported('ios', '17.5')).toBe(false);
+    expect(isVideoPauseSupported('ios', undefined)).toBe(true);
+  });
+});
+
+describe('video pause timing', () => {
+  it('still pauses the video when the recorder is created instantly', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    // A recorder that is ready before React commits the "starting" state is
+    // the race that used to leave the pause waiting forever.
+    mockCreateRecorder.mockImplementation(() => recorder);
+    await seedSettings({ script: 'One two three four five six seven eight nine ten' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1500);
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await advance(100);
+    expect(recorder.pauseRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('control-hint')).toHaveTextContent(/video paused/);
+  });
+
+  it('pauses the video after a grace period when the native start never confirms', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    // Some devices never settle the start promise.
+    recorder.startRecording.mockImplementation(() => new Promise(() => {}));
+    await seedSettings({ script: 'One two three four five six seven eight nine ten' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await advance(500);
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+    await advance(2000);
+    expect(recorder.pauseRecording).toHaveBeenCalledTimes(1);
   });
 });
