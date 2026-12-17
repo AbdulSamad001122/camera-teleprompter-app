@@ -963,4 +963,53 @@ describe('scrolling during a take', () => {
     ) as { transform?: { translateY?: number }[] };
     expect(style.transform?.[0]?.translateY ?? 0).toBeCloseTo(0, 5);
   });
+
+  it('still scrolls from an estimated text height when no text layout is reported', async () => {
+    await seedSettings({ script: 'word '.repeat(120), wpm: 140, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+
+    // Only the viewport reports a size; the Text layout event never arrives.
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    expect(style.transform?.[0]?.translateY ?? 0).toBeLessThan(0);
+  });
+
+  it('shows live scroll diagnostics from a long press on the brand mark', async () => {
+    await seedSettings({
+      script: 'One two three four five six seven eight nine ten eleven twelve',
+      wpm: 120,
+      fontSize: 36,
+    });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(500);
+
+    await fireEvent(screen.getByTestId('brand-button'), 'longPress');
+
+    expect(screen.getByTestId('scroll-diagnostics')).toBeOnTheScreen();
+    expect(screen.getByTestId('diag-status')).toHaveTextContent(
+      'status recording · recording true',
+    );
+    expect(screen.getByTestId('diag-scroll')).toHaveTextContent(/offset [1-9]/);
+    expect(screen.getByTestId('diag-scroll')).toHaveTextContent(/\/ 1202 px/);
+
+    await fireEvent.press(screen.getByTestId('diagnostics-close'));
+    expect(screen.queryByTestId('scroll-diagnostics')).toBeNull();
+  });
 });

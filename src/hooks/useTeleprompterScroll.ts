@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useAnimatedStyle, useSharedValue, type AnimatedStyle } from 'react-native-reanimated';
-import type { ViewStyle } from 'react-native';
 
 import {
   MAX_TICK_DELTA_MS,
@@ -22,24 +20,27 @@ export interface TeleprompterScrollOptions {
 }
 
 export interface TeleprompterScrollResult {
-  animatedTextStyle: AnimatedStyle<ViewStyle>;
+  /** Positive distance in px the text has scrolled up (apply as -offset). */
+  offset: number;
   /** True once the scroll reached the end of the script in this take. */
   reachedEnd: boolean;
-  /** Jump back to the top and clear the finished flag for the next take. */
+  /** Jump back to the top and clear the finished flag. */
   reset: () => void;
 }
 
 /**
- * Drives the teleprompter text transform.
+ * Drives the teleprompter text offset with plain React state.
  *
  * The offset is a pure function of how long the take has been scrolling for
  * (`offsetAfter`), recomputed on a short interval from the wall clock. Deriving
  * it from elapsed time instead of accumulating per tick means a late, dropped
- * or throttled tick can never stall the scroll or make it drift: the text is
- * always exactly where the reading pace says it should be.
+ * or throttled tick can never stall the scroll or make it drift.
  *
- * Only the offset crosses to the UI thread, so the animation is independent of
- * how often the recording timer re-renders this screen.
+ * Deliberately uses no animation library: the hook used to drive a Reanimated
+ * shared value, and when that style update silently failed on device the text
+ * stayed frozen even though the timer was running. A React state update on a
+ * plain View transform has no UI-runtime, worklet or native-animation bridge
+ * to fail; only the ScriptOverlay component re-renders on each tick.
  */
 export function useTeleprompterScroll({
   wordCount,
@@ -49,8 +50,24 @@ export function useTeleprompterScroll({
   isHolding,
   onFinished,
 }: TeleprompterScrollOptions): TeleprompterScrollResult {
-  const offset = useSharedValue(0);
+  const [offset, setOffset] = useState(0);
   const [reachedEnd, setReachedEnd] = useState(false);
+  const [previousActive, setPreviousActive] = useState(isActive);
+
+  const maxOffset = Math.max(0, scrollableHeight);
+  const pxPerSec = wpmToPxPerSec(wpm, wordCount, scrollableHeight);
+  const visibleOffset = Math.min(offset, maxOffset);
+
+  // Everything returns to the top whenever no take is running (after stop,
+  // cancel, failure, idle, and during the countdown). Adjusting state during
+  // render is React's supported pattern for reacting to a prop change.
+  if (isActive !== previousActive) {
+    setPreviousActive(isActive);
+    if (!isActive) {
+      setOffset(0);
+      setReachedEnd(false);
+    }
+  }
 
   // Milliseconds of scrolling accumulated in this take. Holding pauses the
   // accumulation, so releasing continues from the same place.
@@ -58,7 +75,7 @@ export function useTeleprompterScroll({
   const lastTickRef = useRef<number | null>(null);
   const onFinishedRef = useRef(onFinished);
   const holdingRef = useRef(isHolding);
-  const metricsRef = useRef({ pxPerSec: 0, maxOffset: 0 });
+  const metricsRef = useRef({ pxPerSec, maxOffset });
   // Guarded in a ref, not by `reachedEnd`: the state update may land a tick
   // later, and `onFinished` must still fire exactly once per take.
   const finishedRef = useRef(false);
@@ -72,14 +89,15 @@ export function useTeleprompterScroll({
   }, [isHolding]);
 
   useEffect(() => {
-    metricsRef.current = {
-      pxPerSec: wpmToPxPerSec(wpm, wordCount, scrollableHeight),
-      maxOffset: Math.max(0, scrollableHeight),
-    };
-    // A shorter range (font change, new script) must pull the text back.
-    const clamped = Math.min(offset.value, metricsRef.current.maxOffset);
-    if (clamped !== offset.value) offset.set(clamped);
-  }, [wpm, wordCount, scrollableHeight, offset]);
+    metricsRef.current = { pxPerSec, maxOffset };
+  }, [pxPerSec, maxOffset]);
+
+  useEffect(() => {
+    if (isActive) return;
+    elapsedMsRef.current = 0;
+    lastTickRef.current = null;
+    finishedRef.current = false;
+  }, [isActive]);
 
   const shouldScroll = isActive && !reachedEnd;
 
@@ -99,14 +117,14 @@ export function useTeleprompterScroll({
       // Holding freezes the scroll without losing the reading position.
       if (holdingRef.current) return;
 
-      const { pxPerSec, maxOffset } = metricsRef.current;
-      if (maxOffset <= 0 || pxPerSec <= 0) return;
+      const metrics = metricsRef.current;
+      if (metrics.maxOffset <= 0 || metrics.pxPerSec <= 0) return;
 
       elapsedMsRef.current += Math.min(now - previous, MAX_TICK_DELTA_MS);
-      const next = offsetAfter(elapsedMsRef.current, pxPerSec, maxOffset);
-      offset.set(next);
+      const next = offsetAfter(elapsedMsRef.current, metrics.pxPerSec, metrics.maxOffset);
+      setOffset(next);
 
-      if (next >= maxOffset && !finishedRef.current) {
+      if (next >= metrics.maxOffset && !finishedRef.current) {
         finishedRef.current = true;
         setReachedEnd(true);
         onFinishedRef.current?.();
@@ -117,19 +135,15 @@ export function useTeleprompterScroll({
       clearInterval(timer);
       lastTickRef.current = null;
     };
-  }, [shouldScroll, offset]);
-
-  const animatedTextStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: -offset.value }],
-  }));
+  }, [shouldScroll]);
 
   const reset = useCallback(() => {
     elapsedMsRef.current = 0;
     lastTickRef.current = null;
     finishedRef.current = false;
-    offset.set(0);
+    setOffset(0);
     setReachedEnd(false);
-  }, [offset]);
+  }, []);
 
-  return { animatedTextStyle, reachedEnd, reset };
+  return { offset: visibleOffset, reachedEnd, reset };
 }

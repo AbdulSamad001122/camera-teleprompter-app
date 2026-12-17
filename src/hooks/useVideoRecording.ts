@@ -118,7 +118,7 @@ export function useVideoRecording(
       if (!mountedRef.current || attempt !== attemptRef.current) return;
       recorderRef.current = recorder;
 
-      await recorder.startRecording(
+      const startPromise = recorder.startRecording(
         (filePath) => {
           if (attempt === attemptRef.current) {
             void finalizeTake(filePath, attempt);
@@ -131,9 +131,16 @@ export function useVideoRecording(
         },
       );
 
+      // The native start request is now in flight. Mark the take as live right
+      // away instead of waiting for VisionCamera's start promise, which can
+      // stay pending on some devices after the recorder has already begun;
+      // that used to leave the teleprompter stuck in `starting` and never
+      // scrolling. A genuine start failure still rejects below and resets.
       if (!mountedRef.current || attempt !== attemptRef.current) return;
+      startingRef.current = false;
       dispatch({ type: 'STARTED', at: Date.now() });
       hapticSuccess();
+      await startPromise;
     } catch (error) {
       if (attempt === attemptRef.current) {
         failTake('Couldn’t start recording. Please try again.', error);

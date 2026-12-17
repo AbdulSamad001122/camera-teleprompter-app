@@ -16,6 +16,7 @@ import { FontSizeSheet } from '../components/FontSizeSheet';
 import { HoldLayer } from '../components/HoldLayer';
 import { PermissionScreen } from '../components/PermissionScreen';
 import { QualitySheet } from '../components/QualitySheet';
+import { ScriptDiagnosticsModal } from '../components/ScriptDiagnosticsModal';
 import { ScriptEditorModal } from '../components/ScriptEditorModal';
 import { TeleprompterStage } from '../components/TeleprompterStage';
 import { Toast, type ToastData, type ToastTone } from '../components/Toast';
@@ -26,19 +27,13 @@ import {
   type QualityId,
 } from '../engine/quality';
 import { isRecordingLocked } from '../engine/recordingMachine';
-import {
-  clamp,
-  clampFontSize,
-  clampWpm,
-  computeScrollableHeight,
-  countWords,
-} from '../engine/scrollEngine';
+import { clamp, clampFontSize, clampWpm, countWords } from '../engine/scrollEngine';
 import { useAppIsActive } from '../hooks/useAppIsActive';
 import { useCameraVideoOutput } from '../hooks/useCameraVideoOutput';
 import { useSettings } from '../hooks/useSettings';
-import { useTeleprompterScroll } from '../hooks/useTeleprompterScroll';
 import { useVideoRecording } from '../hooks/useVideoRecording';
 import { GALLERY_ALBUM_NAME, type GallerySaveResult } from '../services/gallery';
+import { getScrollDiagnostics, updateScrollDiagnostics } from '../services/scrollDiagnostics';
 import { colors, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 
@@ -191,13 +186,9 @@ export function TeleprompterScreen() {
   const hasScript = countWords(settings.script) > 0;
 
   // ------------------------------------------------------------------ teleprompter scroll
-  const [viewportHeight, setViewportHeight] = useState(0);
-  const [textHeight, setTextHeight] = useState(0);
-  const wordCount = useMemo(() => countWords(settings.script), [settings.script]);
-  const scrollableHeight = useMemo(
-    () => computeScrollableHeight(hasScript ? textHeight : 0, viewportHeight),
-    [hasScript, textHeight, viewportHeight],
-  );
+  // The ScriptOverlay owns the scroll offset and measurements so only it
+  // re-renders on each tick; the screen just mirrors the end-of-script flag.
+  const [reachedEnd, setReachedEnd] = useState(false);
 
   const [isHolding, setIsHolding] = useState(false);
   const handleHoldChange = useCallback((holding: boolean) => {
@@ -208,33 +199,30 @@ export function TeleprompterScreen() {
     showToast('End of script — still recording', 'info');
   }, [showToast]);
 
-  const { animatedTextStyle, reachedEnd, reset: resetScroll } = useTeleprompterScroll({
-    wordCount,
-    wpm: settings.wpm,
-    scrollableHeight,
-    isActive: isRecording,
-    isHolding,
-    onFinished: handleScrollFinished,
-  });
-
   const paused = isRecording && isHolding;
 
-  // Reset the script to the top whenever a take is not running (after stop,
-  // cancel, failure, while idle, and during countdown/start).
   useEffect(() => {
-    if (!isRecording) resetScroll();
-  }, [isRecording, resetScroll]);
+    updateScrollDiagnostics({ status, holding: isHolding, paused });
+  }, [status, isHolding, paused]);
 
   // ------------------------------------------------------------------ sheets
   const [scriptOpen, setScriptOpen] = useState(false);
   const [fontSizeOpen, setFontSizeOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const openScript = useCallback(() => setScriptOpen(true), []);
   const closeScript = useCallback(() => setScriptOpen(false), []);
   const openFontSize = useCallback(() => setFontSizeOpen(true), []);
   const closeFontSize = useCallback(() => setFontSizeOpen(false), []);
   const openQuality = useCallback(() => setQualityOpen(true), []);
   const closeQuality = useCallback(() => setQualityOpen(false), []);
+  const openDiagnostics = useCallback(() => {
+    // One line per explicit diagnostic open, so an automated device run or a
+    // logcat capture can read the numbers without relying on screenshots.
+    console.warn(`[scroll-diag] ${JSON.stringify(getScrollDiagnostics())}`);
+    setDiagnosticsOpen(true);
+  }, []);
+  const closeDiagnostics = useCallback(() => setDiagnosticsOpen(false), []);
 
   // ------------------------------------------------------------------ handlers
   const handleWpmChange = useCallback(
@@ -269,8 +257,13 @@ export function TeleprompterScreen() {
     hapticSelection();
   }, []);
   const handleRecordPress = useCallback(() => {
-    if (status === 'recording') stop();
-    else if (status === 'idle') start();
+    if (status === 'recording') {
+      stop();
+    } else if (status === 'idle') {
+      // A stale hold flag from an earlier idle touch must never pause a new take.
+      setIsHolding(false);
+      start();
+    }
   }, [status, start, stop]);
 
   // ------------------------------------------------------------------ render states
@@ -360,20 +353,21 @@ export function TeleprompterScreen() {
           canFlip={canFlip}
           onOpenQuality={openQuality}
           onFlipCamera={handleFlipCamera}
+          onOpenDiagnostics={openDiagnostics}
         />
 
         <TeleprompterStage
           script={settings.script}
           fontSize={settings.fontSize}
+          wpm={settings.wpm}
           position={settings.overlayPosition}
           onPositionChange={handleOverlayPositionChange}
           dragEnabled={!locked}
-          animatedTextStyle={animatedTextStyle}
+          isHolding={paused}
           paused={paused}
-          reachedEnd={reachedEnd}
           recording={isRecording}
-          onViewportHeightChange={setViewportHeight}
-          onTextHeightChange={setTextHeight}
+          onReachedEndChange={setReachedEnd}
+          onScrollFinished={handleScrollFinished}
         />
 
         <ControlBar
@@ -418,6 +412,7 @@ export function TeleprompterScreen() {
         onSelect={handleSelectQuality}
         onClose={closeQuality}
       />
+      <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />
     </View>
   );
 }

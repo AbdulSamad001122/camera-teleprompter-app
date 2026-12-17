@@ -9,6 +9,7 @@ import {
   computeScrollMetrics,
   countWords,
   estimateReadSeconds,
+  estimateTextHeight,
   FONT_SIZE_DEFAULT,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -96,6 +97,31 @@ describe('overlay paddings and scrollable distance', () => {
     const text = 1500;
     const { top, bottom } = computeOverlayPaddings(viewport);
     expect(computeScrollableHeight(text, viewport)).toBe(text + top + bottom - viewport);
+  });
+});
+
+describe('estimateTextHeight', () => {
+  it('returns 0 without script, font size or usable width', () => {
+    expect(estimateTextHeight('', 36, 320)).toBe(0);
+    expect(estimateTextHeight('   \n ', 36, 320)).toBe(0);
+    expect(estimateTextHeight('Some script', 0, 320)).toBe(0);
+    expect(estimateTextHeight('Some script', 36, 0)).toBe(0);
+  });
+
+  it('counts wrapped lines and blank paragraphs conservatively', () => {
+    // 10 px per char at font size 20; 100 px fits 10 chars per line.
+    expect(estimateTextHeight('abcdefghij', 20, 100)).toBe(Math.round(20 * LINE_HEIGHT_RATIO));
+    expect(estimateTextHeight('abcdefghijk', 20, 100)).toBe(
+      2 * Math.round(20 * LINE_HEIGHT_RATIO),
+    );
+    expect(estimateTextHeight('one\n\ntwo', 20, 100)).toBe(
+      3 * Math.round(20 * LINE_HEIGHT_RATIO),
+    );
+  });
+
+  it('gives a long script a positive scroll range even before native layout', () => {
+    const estimate = estimateTextHeight('word '.repeat(120), 36, 322);
+    expect(computeScrollableHeight(estimate, 380)).toBeGreaterThan(500);
   });
 });
 

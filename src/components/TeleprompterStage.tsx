@@ -5,25 +5,23 @@ import {
   type GestureResponderEvent,
   type GestureResponderHandlers,
   type LayoutChangeEvent,
-  type ViewStyle,
 } from 'react-native';
-import { useAnimatedStyle, useSharedValue, type AnimatedStyle } from 'react-native-reanimated';
 
 import { ScriptOverlay } from './ScriptOverlay';
 
 export interface TeleprompterStageProps {
   script: string;
   fontSize: number;
+  wpm: number;
   /** Persisted overlay position, 0 (top of stage) to 1 (bottom). */
   position: number;
   onPositionChange: (position: number) => void;
   dragEnabled: boolean;
-  animatedTextStyle: AnimatedStyle<ViewStyle>;
+  isHolding: boolean;
   paused: boolean;
-  reachedEnd: boolean;
   recording: boolean;
-  onViewportHeightChange: (height: number) => void;
-  onTextHeightChange: (height: number) => void;
+  onReachedEndChange: (reachedEnd: boolean) => void;
+  onScrollFinished: () => void;
 }
 
 /**
@@ -50,21 +48,23 @@ export function computeOverlayHeight(stageHeight: number): number {
 export function TeleprompterStage({
   script,
   fontSize,
+  wpm,
   position,
   onPositionChange,
   dragEnabled,
-  animatedTextStyle,
+  isHolding,
   paused,
-  reachedEnd,
   recording,
-  onViewportHeightChange,
-  onTextHeightChange,
+  onReachedEndChange,
+  onScrollFinished,
 }: TeleprompterStageProps) {
   const [stageHeight, setStageHeight] = useState(0);
+  const [overlayTop, setOverlayTop] = useState(0);
   const overlayHeight = useMemo(() => computeOverlayHeight(stageHeight), [stageHeight]);
   const maxTop = Math.max(0, stageHeight - overlayHeight);
 
-  const overlayTop = useSharedValue(0);
+  // The ref mirrors state so drag gestures read the latest value synchronously.
+  const overlayTopRef = useRef(0);
   const dragStartTopRef = useRef(0);
   const dragStartPageYRef = useRef(0);
   const draggingRef = useRef(false);
@@ -76,10 +76,11 @@ export function TeleprompterStage({
 
   // Follow persisted position and layout changes, unless the user is dragging.
   useEffect(() => {
-    if (!draggingRef.current) {
-      overlayTop.value = position * maxTop;
-    }
-  }, [position, maxTop, overlayTop]);
+    if (draggingRef.current) return;
+    const next = position * maxTop;
+    overlayTopRef.current = next;
+    setOverlayTop(next);
+  }, [position, maxTop]);
 
   const handleStageLayout = useCallback((event: LayoutChangeEvent) => {
     setStageHeight(event.nativeEvent.layout.height);
@@ -89,40 +90,32 @@ export function TeleprompterStage({
     if (!draggingRef.current) return;
     draggingRef.current = false;
     const limit = latestRef.current.maxTop;
-    const fraction = limit > 0 ? Math.min(Math.max(overlayTop.value / limit, 0), 1) : 0;
+    const fraction = limit > 0 ? Math.min(Math.max(overlayTopRef.current / limit, 0), 1) : 0;
     latestRef.current.onPositionChange(fraction);
-  }, [overlayTop]);
+  }, []);
 
   const handleStartShouldSetResponder = useCallback(
     () => latestRef.current.dragEnabled,
     [],
   );
 
-  const handleResponderGrant = useCallback(
-    (event: GestureResponderEvent) => {
-      if (!latestRef.current.dragEnabled) return;
-      draggingRef.current = true;
-      dragStartPageYRef.current = event.nativeEvent.pageY;
-      dragStartTopRef.current = overlayTop.value;
-    },
-    [overlayTop],
-  );
+  const handleResponderGrant = useCallback((event: GestureResponderEvent) => {
+    if (!latestRef.current.dragEnabled) return;
+    draggingRef.current = true;
+    dragStartPageYRef.current = event.nativeEvent.pageY;
+    dragStartTopRef.current = overlayTopRef.current;
+  }, []);
 
-  const handleResponderMove = useCallback(
-    (event: GestureResponderEvent) => {
-      if (!draggingRef.current) return;
-      const limit = latestRef.current.maxTop;
-      const dy = event.nativeEvent.pageY - dragStartPageYRef.current;
-      overlayTop.set(Math.min(Math.max(dragStartTopRef.current + dy, 0), limit));
-    },
-    [overlayTop],
-  );
+  const handleResponderMove = useCallback((event: GestureResponderEvent) => {
+    if (!draggingRef.current) return;
+    const limit = latestRef.current.maxTop;
+    const dy = event.nativeEvent.pageY - dragStartPageYRef.current;
+    const next = Math.min(Math.max(dragStartTopRef.current + dy, 0), limit);
+    overlayTopRef.current = next;
+    setOverlayTop(next);
+  }, []);
 
   const handleResponderTerminationRequest = useCallback(() => false, []);
-
-  const animatedTopStyle = useAnimatedStyle(() => ({
-    transform: [{ translateY: overlayTop.value }],
-  }));
 
   // The handle claims the gesture only for dragging; all other touches on the
   // stage fall through to the HoldLayer underneath.
@@ -148,15 +141,15 @@ export function TeleprompterStage({
           script={script}
           fontSize={fontSize}
           height={overlayHeight}
-          animatedTopStyle={animatedTopStyle}
-          animatedTextStyle={animatedTextStyle}
+          topOffset={overlayTop}
           dragHandlers={dragHandlers}
+          wpm={wpm}
+          isHolding={isHolding}
           paused={paused}
-          reachedEnd={reachedEnd}
           recording={recording}
           dragEnabled={dragEnabled}
-          onViewportHeightChange={onViewportHeightChange}
-          onTextHeightChange={onTextHeightChange}
+          onReachedEndChange={onReachedEndChange}
+          onScrollFinished={onScrollFinished}
         />
       ) : null}
     </View>

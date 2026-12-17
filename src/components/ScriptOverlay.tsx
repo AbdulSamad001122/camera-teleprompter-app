@@ -1,99 +1,171 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   StyleSheet,
   Text,
   View,
   type GestureResponderHandlers,
   type LayoutChangeEvent,
-  type ViewStyle,
 } from 'react-native';
-import Animated, { type AnimatedStyle } from 'react-native-reanimated';
 
-import { computeOverlayPaddings, lineHeightFor } from '../engine/scrollEngine';
+import {
+  computeOverlayPaddings,
+  computeScrollableHeight,
+  countWords,
+  estimateTextHeight,
+  lineHeightFor,
+  wpmToPxPerSec,
+} from '../engine/scrollEngine';
+import { useTeleprompterScroll } from '../hooks/useTeleprompterScroll';
+import { updateScrollDiagnostics } from '../services/scrollDiagnostics';
 import { colors, radii, shadows } from '../theme';
 
 const TOP_FADE_COLORS = [colors.overlayEdge, 'rgba(8, 9, 14, 0)'] as const;
 const BOTTOM_FADE_COLORS = ['rgba(8, 9, 14, 0)', colors.overlayEdge] as const;
 const HANDLE_HEIGHT = 26;
+const CONTENT_HORIZONTAL_PADDING = 20;
 
 export interface ScriptOverlayProps {
   script: string;
   fontSize: number;
   /** Total height of the overlay card (handle + viewport). */
   height: number;
-  /** Animated vertical position driven by dragging the handle. */
-  animatedTopStyle: AnimatedStyle<ViewStyle>;
-  /** Animated vertical scroll offset of the script text. */
-  animatedTextStyle: AnimatedStyle<ViewStyle>;
+  /** Vertical position driven by dragging the handle. */
+  topOffset: number;
   /** Responder handlers for the drag handle at the top of the overlay. */
   dragHandlers: GestureResponderHandlers;
+  /** Reading speed in words per minute. */
+  wpm: number;
+  /** True while the user is holding the screen; the scroll freezes. */
+  isHolding: boolean;
   paused: boolean;
-  reachedEnd: boolean;
   recording: boolean;
   /** Dragging is only allowed while idle. */
   dragEnabled: boolean;
-  onViewportHeightChange: (height: number) => void;
-  onTextHeightChange: (height: number) => void;
+  /** Reports the scroll end so the top bar and control hint can follow it. */
+  onReachedEndChange: (reachedEnd: boolean) => void;
+  /** Called once when the script reaches its end during a take. */
+  onScrollFinished: () => void;
   testID?: string;
 }
 
 /**
- * Floating, semi-transparent script panel near the camera lens. It renders
- * the script text, fades at the top/bottom edges, shows paused/finished
- * badges, and reports layout measurements so the scroll engine can compute
- * the exact scrollable distance. All visual children ignore touches so a
- * press anywhere over the script pauses scrolling via the HoldLayer.
+ * Floating, semi-transparent script panel near the camera lens. It measures
+ * its own viewport and text, drives the scroll offset, fades at the top/bottom
+ * edges, shows paused/finished badges, and ignores touches so a press anywhere
+ * over the script pauses scrolling via the HoldLayer.
  */
 export function ScriptOverlay({
   script,
   fontSize,
   height,
-  animatedTopStyle,
-  animatedTextStyle,
+  topOffset,
   dragHandlers,
+  wpm,
+  isHolding,
   paused,
-  reachedEnd,
   recording,
   dragEnabled,
-  onViewportHeightChange,
-  onTextHeightChange,
+  onReachedEndChange,
+  onScrollFinished,
   testID = 'script-overlay',
 }: ScriptOverlayProps) {
-  const [viewportHeight, setViewportHeight] = useState(0);
+  const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [textHeight, setTextHeight] = useState(0);
+
+  const viewportHeight = viewport.height;
+  const viewportWidth = viewport.width;
   const paddings = computeOverlayPaddings(viewportHeight);
   const lineHeight = lineHeightFor(fontSize);
-  const hasScript = script.trim().length > 0;
+  const wordCount = useMemo(() => countWords(script), [script]);
+  const hasScript = wordCount > 0;
 
-  const handleViewportLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      const nextHeight = event.nativeEvent.layout.height;
-      setViewportHeight(nextHeight);
-      onViewportHeightChange(nextHeight);
-    },
-    [onViewportHeightChange],
+  const estimatedTextHeight = useMemo(
+    () =>
+      estimateTextHeight(
+        script,
+        fontSize,
+        Math.max(0, viewportWidth - CONTENT_HORIZONTAL_PADDING * 2),
+      ),
+    [script, fontSize, viewportWidth],
   );
 
-  const handleTextLayout = useCallback(
-    (event: LayoutChangeEvent) => {
-      onTextHeightChange(event.nativeEvent.layout.height);
-    },
-    [onTextHeightChange],
+  // Native layout is authoritative; the estimate only fills in if a layout
+  // event has not arrived (or reported zero) so the scroll can never be
+  // disabled by a missed measurement.
+  const effectiveTextHeight = textHeight > 0 ? textHeight : estimatedTextHeight;
+  const scrollableHeight = useMemo(
+    () => computeScrollableHeight(hasScript ? effectiveTextHeight : 0, viewportHeight),
+    [hasScript, effectiveTextHeight, viewportHeight],
   );
+
+  const handleViewportLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height: nextHeight } = event.nativeEvent.layout;
+    setViewport((previous) =>
+      previous.width === width && previous.height === nextHeight
+        ? previous
+        : { width, height: nextHeight },
+    );
+  }, []);
+
+  const handleTextLayout = useCallback((event: LayoutChangeEvent) => {
+    setTextHeight(event.nativeEvent.layout.height);
+  }, []);
+
+  const { offset, reachedEnd } = useTeleprompterScroll({
+    wordCount,
+    wpm,
+    scrollableHeight,
+    isActive: recording,
+    isHolding,
+    onFinished: onScrollFinished,
+  });
+
+  useEffect(() => {
+    onReachedEndChange(reachedEnd);
+  }, [reachedEnd, onReachedEndChange]);
+
+  useEffect(() => {
+    updateScrollDiagnostics({
+      recording,
+      reachedEnd,
+      wpm,
+      fontSize,
+      wordCount,
+      viewportWidth,
+      viewportHeight,
+      textHeight,
+      estimatedTextHeight,
+      scrollableHeight,
+      offset,
+      pxPerSec: wpmToPxPerSec(wpm, wordCount, scrollableHeight),
+    });
+  }, [
+    recording,
+    reachedEnd,
+    wpm,
+    fontSize,
+    wordCount,
+    viewportWidth,
+    viewportHeight,
+    textHeight,
+    estimatedTextHeight,
+    scrollableHeight,
+    offset,
+  ]);
 
   const showFinished = recording && reachedEnd && !paused;
 
   return (
-    <Animated.View
+    <View
       pointerEvents="box-none"
       testID={testID}
       style={[
         styles.overlay,
-        { height },
+        { height, transform: [{ translateY: topOffset }] },
         paused && styles.overlayPaused,
         showFinished && styles.overlayFinished,
-        animatedTopStyle,
       ]}
     >
       <View
@@ -115,12 +187,15 @@ export function ScriptOverlay({
         onLayout={handleViewportLayout}
       >
         {hasScript ? (
-          <Animated.View
+          <View
             testID="script-content"
             style={[
               styles.content,
-              { paddingTop: paddings.top, paddingBottom: paddings.bottom },
-              animatedTextStyle,
+              {
+                paddingTop: paddings.top,
+                paddingBottom: paddings.bottom,
+                transform: [{ translateY: -offset }],
+              },
             ]}
           >
             <Text
@@ -130,7 +205,7 @@ export function ScriptOverlay({
             >
               {script}
             </Text>
-          </Animated.View>
+          </View>
         ) : (
           <View style={styles.emptyState} testID="script-empty-state">
             <View style={styles.emptyIcon}>
@@ -158,7 +233,7 @@ export function ScriptOverlay({
           </View>
         ) : null}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -200,7 +275,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   content: {
-    paddingHorizontal: 20,
+    paddingHorizontal: CONTENT_HORIZONTAL_PADDING,
   },
   scriptText: {
     color: colors.text,

@@ -136,6 +136,25 @@ describe('useVideoRecording', () => {
     expect(hook.onError).not.toHaveBeenCalled();
   });
 
+  it('marks the take live immediately even if the native start promise is slow', async () => {
+    const hook = await setup();
+    const start = createDeferred<void>();
+    hook.recorder.startRecording.mockReturnValueOnce(start.promise);
+
+    await startRecording(hook);
+
+    // The recorder has been asked to start, so the teleprompter must not stay
+    // stuck in `starting` waiting for a promise that may resolve late.
+    expect(hook.result.current.status).toBe('recording');
+    expect(typeof hook.result.current.startedAt).toBe('number');
+
+    await act(async () => {
+      start.resolve();
+    });
+    expect(hook.result.current.status).toBe('recording');
+    expect(hook.onError).not.toHaveBeenCalled();
+  });
+
   it('cancels a running countdown without touching the recorder', async () => {
     const hook = await setup();
     await act(async () => {

@@ -1,10 +1,13 @@
-import { useEffect } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
-import Animated, {
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
-} from 'react-native-reanimated';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import type { RecordingStatus } from '../engine/recordingMachine';
 import { colors, spacing } from '../theme';
@@ -17,23 +20,38 @@ export interface CountdownOverlayProps {
 
 /** Big animated digit that pops in each second of the countdown. */
 function CountdownNumber({ value }: { value: number }) {
-  const scale = useSharedValue(0.6);
-  const opacity = useSharedValue(0);
+  const [progress] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    scale.value = 0.6;
-    opacity.value = 0;
-    scale.value = withTiming(1, { duration: 260 });
-    opacity.value = withTiming(1, { duration: 200 });
-  }, [scale, opacity]);
+    progress.setValue(0);
+    Animated.timing(progress, {
+      toValue: 1,
+      duration: 260,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [progress]);
 
-  const animatedStyle = useAnimatedStyle(() => ({
-    opacity: opacity.value,
-    transform: [{ scale: scale.value }],
-  }));
+  const animatedStyle = {
+    opacity: progress.interpolate({
+      inputRange: [0, 0.75, 1],
+      outputRange: [0, 1, 1],
+    }),
+    transform: [
+      {
+        scale: progress.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0.6, 1],
+        }),
+      },
+    ],
+  };
 
   return (
-    <Animated.Text style={[styles.number, animatedStyle]} accessibilityLiveRegion="polite">
+    <Animated.Text
+      style={[styles.number, animatedStyle]}
+      accessibilityLiveRegion="polite"
+    >
       {value}
     </Animated.Text>
   );

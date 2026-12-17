@@ -1,12 +1,12 @@
-import { useEffect } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
-import Animated, {
-  cancelAnimation,
-  useAnimatedStyle,
-  useSharedValue,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import { useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Pressable,
+  StyleSheet,
+  View,
+} from 'react-native';
 
 import type { RecordingStatus } from '../engine/recordingMachine';
 import { colors } from '../theme';
@@ -23,6 +23,9 @@ export interface RecordButtonProps {
 /**
  * Primary capture button. Idle: white ring with red dot. Recording: pulsing
  * red ring with a rounded stop square. Busy states show a spinner.
+ *
+ * Uses React Native's built-in Animated API rather than Reanimated so the
+ * capture controls do not depend on the worklets runtime.
  */
 export function RecordButton({ status, onPress, recordDisabled = false }: RecordButtonProps) {
   const isRecording = status === 'recording';
@@ -33,25 +36,44 @@ export function RecordButton({ status, onPress, recordDisabled = false }: Record
     status === 'saving';
   const isDisabled = busy || (status === 'idle' && recordDisabled);
 
-  const pulseVisible = useSharedValue(0);
-  const pulseProgress = useSharedValue(0);
+  const [pulseProgress] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
-    if (isRecording) {
-      pulseVisible.value = 1;
-      pulseProgress.value = 0;
-      pulseProgress.value = withRepeat(withTiming(1, { duration: 1300 }), -1, false);
-    } else {
-      cancelAnimation(pulseProgress);
-      pulseVisible.value = 0;
-      pulseProgress.value = 0;
+    if (!isRecording) {
+      pulseProgress.stopAnimation();
+      pulseProgress.setValue(0);
+      return;
     }
-  }, [isRecording, pulseProgress, pulseVisible]);
+    pulseProgress.setValue(0);
+    const loop = Animated.loop(
+      Animated.timing(pulseProgress, {
+        toValue: 1,
+        duration: 1300,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+      pulseProgress.setValue(0);
+    };
+  }, [isRecording, pulseProgress]);
 
-  const pulseStyle = useAnimatedStyle(() => ({
-    opacity: pulseVisible.value * 0.5 * (1 - pulseProgress.value),
-    transform: [{ scale: 1 + pulseProgress.value * 0.5 }],
-  }));
+  const pulseStyle = {
+    opacity: pulseProgress.interpolate({
+      inputRange: [0, 1],
+      outputRange: [0.5, 0],
+    }),
+    transform: [
+      {
+        scale: pulseProgress.interpolate({
+          inputRange: [0, 1],
+          outputRange: [1, 1.5],
+        }),
+      },
+    ],
+  };
 
   const accessibilityLabel = isRecording ? 'Stop recording' : 'Start recording';
 

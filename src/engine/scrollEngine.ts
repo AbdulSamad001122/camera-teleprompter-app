@@ -85,6 +85,24 @@ export function computeScrollableHeight(textHeight: number, viewportHeight: numb
   return Math.max(0, textHeight + top + bottom - viewportHeight);
 }
 
+/**
+ * Approximate rendered height of the script, used only when native layout
+ * measurement has not reported a height yet (for example if a layout event is
+ * dropped). It deliberately errs on the tall side: a slightly long scroll is
+ * harmless, a zero-length scroll is not.
+ */
+export function estimateTextHeight(script: string, fontSize: number, contentWidth: number): number {
+  const trimmed = script.trim();
+  if (trimmed.length === 0 || fontSize <= 0 || contentWidth <= 0) return 0;
+  const charsPerLine = Math.max(1, Math.floor(contentWidth / (fontSize * 0.5)));
+  let lines = 0;
+  for (const paragraph of trimmed.split(/\r?\n/)) {
+    const length = paragraph.trim().length;
+    lines += length === 0 ? 1 : Math.max(1, Math.ceil(length / charsPerLine));
+  }
+  return Math.max(1, lines) * lineHeightFor(fontSize);
+}
+
 /** Seconds needed to read `wordCount` words at `wpm`. */
 export function computeScrollDurationSec(wordCount: number, wpm: number): number {
   if (wordCount <= 0 || wpm <= 0) return 0;

@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { RecordingStatus } from '../engine/recordingMachine';
 import { useElapsedSeconds } from '../hooks/useElapsedSeconds';
@@ -18,6 +18,8 @@ export interface TopBarProps {
   canFlip: boolean;
   onOpenQuality: () => void;
   onFlipCamera: () => void;
+  /** Long-press on the brand mark opens the hidden scroll diagnostics. */
+  onOpenDiagnostics: () => void;
 }
 
 type ChipTone = 'rec' | 'pause' | 'success' | 'neutral';
@@ -62,15 +64,23 @@ export function TopBar({
   canFlip,
   onOpenQuality,
   onFlipCamera,
+  onOpenDiagnostics,
 }: TopBarProps) {
   const elapsed = useElapsedSeconds(startedAt, status === 'recording');
   const chip = buildChip(status, elapsed, paused, reachedEnd);
 
   return (
     <View style={styles.root} pointerEvents="box-none">
-      <View style={styles.brand} pointerEvents="none">
+      <Pressable
+        testID="brand-button"
+        style={styles.brand}
+        onLongPress={onOpenDiagnostics}
+        delayLongPress={700}
+        accessibilityRole="button"
+        accessibilityLabel="Teleprompter Camera. Long press for scroll diagnostics."
+      >
         <Ionicons name="videocam" size={17} color={colors.text} />
-      </View>
+      </Pressable>
 
       <View style={styles.chipContainer} pointerEvents="none">
         {chip ? (

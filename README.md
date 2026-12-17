@@ -126,7 +126,7 @@ What the automated tests cover:
 3. **Script:** paste a long script, save it, close and reopen the app — script, speed, font size, overlay position and quality are restored. Clear works and shows the empty state.
 4. **Overlay:** drag the handle near the lens while idle; position persists after restart; handle does nothing while recording. Font size changes text size while WPM reading time stays the same.
 5. **Hold to pause:** press and hold anywhere on the preview or script — scrolling freezes, the Paused badge appears, and the timer keeps counting. Release resumes from the same point. Touching buttons, the slider or the handle must not pause scrolling.
-6. **Countdown:** Record shows 3, 2, 1 with controls locked; tapping cancels with no recording created. After the countdown, recording starts and the script scrolls from the top.
+6. **Countdown and scrolling:** Record shows a visible 3, 2, 1 with controls locked; tapping cancels with no recording created. After the countdown, recording starts (`REC` timer plus pulsing stop ring) and the script scrolls upwards from the top. If the text still does not move, long-press the top-left camera icon during the take and send a screenshot of the diagnostics panel.
 7. **Saved video:** stop recording — the script resets to the top, a success toast appears, and the video appears in the gallery album **TeleprompterCam**. Confirm the video has **no script, countdown, badges, toasts or UI**, has audio, and the front-camera recording is **not mirrored**.
 8. **End of script:** with a short script, the scroll stops at the end, the “End of script” badge and toast appear, and recording continues until Stop.
 9. **Quality:** 1080p30 is always present; 1080p60/4K appear only when the active camera reports them. Select available presets and confirm the saved resolution/frame rate and bitrate look as expected. Flip cameras after selecting 4K on a front camera that cannot do 4K.
@@ -149,7 +149,7 @@ src/
     settingsStorage.ts               Load/sanitise/save settings via AsyncStorage
   hooks/
     useSettings.ts                   Hydrated settings state with debounced persistence
-    useTeleprompterScroll.ts         Elapsed-time-driven scroll (wall-clock offset, shared value)
+    useTeleprompterScroll.ts         Elapsed-time-driven scroll (wall-clock offset, React state)
     useVideoRecording.ts             Countdown + VisionCamera recorder lifecycle + save
     useCameraVideoOutput.ts          VisionCamera video output with target resolution/bitrate
     useElapsedSeconds.ts             Recording timer
@@ -158,7 +158,8 @@ src/
     CameraStage.tsx                  Full-screen preview with mirrored-preview handling
     HoldLayer.tsx                    Full-screen press-and-hold layer for pausing scroll
     TeleprompterStage.tsx            Measures stage, hosts draggable ScriptOverlay
-    ScriptOverlay.tsx                Script card, fades, paused/finished badges
+    ScriptOverlay.tsx                Script card, layout measurement, scrolling text, fades, badges
+    ScriptDiagnosticsModal.tsx       Hidden on-device scroll readout (long-press the brand mark)
     TopBar.tsx                       Quality pill, camera flip, script and font buttons
     ControlBar.tsx                   WPM slider, record button, hints, mic notice
     RecordButton.tsx / CountdownOverlay.tsx / Toast.tsx / Slider.tsx / IconButton.tsx
@@ -175,7 +176,8 @@ src/
 
 - **Clean output:** the script overlay and UI are ordinary React Native views layered above the camera preview. The recorder writes camera frames directly to the output file, so none of the overlay can end up in the video.
 - **Mirroring:** `<Camera mirrorMode="off">` keeps the recorded orientation untouched; only the front preview view is flipped with `scaleX: -1`.
-- **Scroll engine:** `useTeleprompterScroll` recomputes the offset every 32 ms from the wall-clock time scrolled in the current take (`offsetAfter(elapsedMs, pxPerSec, maxOffset)`), and writes it to a Reanimated shared value. Deriving the offset from elapsed time rather than accumulating per tick means a late or dropped tick can never stall or drift the scroll; holding the screen pauses the elapsed time so release resumes from the same point. WPM + word count set the total scroll duration; pixel speed is `scrollableHeight / duration`.
+- **Scroll engine:** `useTeleprompterScroll` recomputes the offset every 32 ms from the wall-clock time scrolled in the current take (`offsetAfter(elapsedMs, pxPerSec, maxOffset)`) and applies it as a plain React Native `translateY` transform on the script content. No animation library, UI runtime or worklet bridge sits in the scroll path; only `ScriptOverlay` re-renders on each tick. Deriving the offset from elapsed time rather than accumulating per tick means a late or dropped tick can never stall or drift the scroll; holding the screen pauses the elapsed time so release resumes from the same point. WPM + word count set the total scroll duration; pixel speed is `scrollableHeight / duration`. If the native text layout event has not reported a height, an estimate from the script length and width keeps the scroll range available. Long-press the top-left brand mark to open a live diagnostics panel (status, holding, viewport/text heights, offset).
+- **Recording start:** the take is marked live as soon as the VisionCamera recorder start request is issued (errors from the start promise still reset to idle), so the UI and scroll can never stay stuck in `starting` if that promise resolves late on a device.
 - **Hold anywhere:** UI wrappers use `pointerEvents="box-none"` and non-interactive pieces use `pointerEvents="none"`, so any touch not captured by a button, slider or drag handle falls through to the `HoldLayer` underneath.
 - **Recording state machine:** `idle → countdown → starting → recording → stopping → saving → idle`, with failures returning to `idle`. Controls lock in every non-idle state.
 - **Quality fallback:** presets are filtered at runtime against the active camera's reported video resolutions and FPS ranges; unsupported stored preferences fall back to 1080p/30.
