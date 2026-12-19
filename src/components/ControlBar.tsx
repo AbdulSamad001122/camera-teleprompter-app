@@ -12,14 +12,14 @@ import {
 } from '../engine/scrollEngine';
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, shadows } from '../theme';
-import { hapticSelection } from '../utils/haptics';
 import { RecordButton } from './RecordButton';
-import { Slider } from './Slider';
+import { StepButton } from './StepButton';
 
 export interface ControlBarProps {
   wpm: number;
-  onWpmChange: (wpm: number) => void;
-  /** Called when a speed drag ends, so the value is saved immediately. */
+  /** Change the speed by a number of words per minute (−/+ buttons). */
+  onWpmStep: (delta: number) => void;
+  /** Called when a −/+ tap or hold ends, so the value is saved immediately. */
   onSettingsCommit?: () => void;
   fontSize: number;
   onOpenFontSize: () => void;
@@ -95,31 +95,23 @@ function hintFor(
 
 interface SideControlProps {
   onPress: () => void;
-  disabled: boolean;
   accessibilityLabel: string;
   testID: string;
   children: ReactNode;
 }
 
-function SideControl({ onPress, disabled, accessibilityLabel, testID, children }: SideControlProps) {
-  // The wrapper always claims the touch. A disabled Pressable does not, and
-  // without this a tap on a dimmed button (A+ at the maximum size, or while
-  // saving) would fall through to the HoldLayer and pause the script.
+function SideControl({ onPress, accessibilityLabel, testID, children }: SideControlProps) {
+  // The wrapper always claims the touch so a tap never falls through to the
+  // HoldLayer and pauses the script.
   return (
     <View onStartShouldSetResponder={() => true} testID={`${testID}-guard`}>
       <Pressable
         onPress={onPress}
-        disabled={disabled}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
-        accessibilityState={{ disabled }}
         hitSlop={4}
         testID={testID}
-        style={({ pressed }) => [
-          styles.sideButton,
-          disabled && styles.sideButtonDisabled,
-          pressed && !disabled && styles.sideButtonPressed,
-        ]}
+        style={({ pressed }) => [styles.sideButton, pressed && styles.sideButtonPressed]}
       >
         {children}
       </Pressable>
@@ -128,13 +120,13 @@ function SideControl({ onPress, disabled, accessibilityLabel, testID, children }
 }
 
 /**
- * Bottom glass panel: WPM speed slider, capture controls and a contextual
+ * Bottom glass panel: WPM speed −/+ stepper, capture controls and a contextual
  * hint. Speed and font size stay adjustable during a take (A−/A+ replace the
  * Aa and Script buttons); editing the script itself is only possible while idle.
  */
 export function ControlBar({
   wpm,
-  onWpmChange,
+  onWpmStep,
   onSettingsCommit,
   fontSize,
   onOpenFontSize,
@@ -193,41 +185,54 @@ export function ControlBar({
               {wpm} <Text style={styles.speedUnit}>WPM</Text>
             </Text>
           </View>
-          <Slider
-            value={wpm}
-            min={WPM_MIN}
-            max={WPM_MAX}
-            step={WPM_STEP}
-            onChange={onWpmChange}
-            onSlidingComplete={() => {
-              hapticSelection();
-              onSettingsCommit?.();
-            }}
-            disabled={!adjustable}
-            accessibilityLabel="Scroll speed"
-            formatValue={(value) => `${value} words per minute`}
-            testID="wpm-slider"
-            style={styles.slider}
-          />
+          <View style={styles.speedSteppers} pointerEvents="box-none">
+            <StepButton
+              onStep={() => onWpmStep(-WPM_STEP)}
+              onCommit={onSettingsCommit}
+              disabled={!adjustable || wpm <= WPM_MIN}
+              accessibilityLabel={`Slower, currently ${wpm} words per minute`}
+              testID="wpm-decrease"
+              style={styles.speedButton}
+              pressedStyle={styles.sideButtonPressed}
+              disabledStyle={styles.sideButtonDisabled}
+            >
+              <Ionicons name="remove" size={22} color={colors.text} />
+            </StepButton>
+            <StepButton
+              onStep={() => onWpmStep(WPM_STEP)}
+              onCommit={onSettingsCommit}
+              disabled={!adjustable || wpm >= WPM_MAX}
+              accessibilityLabel={`Faster, currently ${wpm} words per minute`}
+              testID="wpm-increase"
+              style={[styles.speedButton, styles.speedButtonGap]}
+              pressedStyle={styles.sideButtonPressed}
+              disabledStyle={styles.sideButtonDisabled}
+            >
+              <Ionicons name="add" size={22} color={colors.text} />
+            </StepButton>
+          </View>
         </View>
 
         <View style={styles.transportRow} pointerEvents="box-none">
           {locked ? (
             // During a take the font sheet would cover the script, so the side
             // buttons become inline size steppers that apply instantly.
-            <SideControl
-              onPress={() => onFontStep(-FONT_STEP)}
+            <StepButton
+              onStep={() => onFontStep(-FONT_STEP)}
+              onCommit={onSettingsCommit}
               disabled={!adjustable || fontSize <= FONT_SIZE_MIN}
               accessibilityLabel={`Smaller script text, currently ${fontSize}`}
               testID="font-decrease-button"
+              style={styles.sideButton}
+              pressedStyle={styles.sideButtonPressed}
+              disabledStyle={styles.sideButtonDisabled}
             >
               <Text style={styles.stepLabel}>A−</Text>
               <Text style={styles.stepValue}>{fontSize}</Text>
-            </SideControl>
+            </StepButton>
           ) : (
             <SideControl
               onPress={onOpenFontSize}
-              disabled={false}
               accessibilityLabel={`Script font size, currently ${fontSize}`}
               testID="font-size-button"
             >
@@ -238,19 +243,22 @@ export function ControlBar({
           <RecordButton status={status} onPress={onRecordPress} recordDisabled={recordDisabled} />
 
           {locked ? (
-            <SideControl
-              onPress={() => onFontStep(FONT_STEP)}
+            <StepButton
+              onStep={() => onFontStep(FONT_STEP)}
+              onCommit={onSettingsCommit}
               disabled={!adjustable || fontSize >= FONT_SIZE_MAX}
               accessibilityLabel={`Larger script text, currently ${fontSize}`}
               testID="font-increase-button"
+              style={styles.sideButton}
+              pressedStyle={styles.sideButtonPressed}
+              disabledStyle={styles.sideButtonDisabled}
             >
               <Text style={styles.stepLabelLarge}>A+</Text>
               <Text style={styles.stepValue}>{fontSize}</Text>
-            </SideControl>
+            </StepButton>
           ) : (
             <SideControl
               onPress={onOpenScript}
-              disabled={false}
               accessibilityLabel="Edit script"
               testID="script-button"
             >
@@ -340,8 +348,22 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.4,
   },
-  slider: {
+  speedSteppers: {
     flex: 1,
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  speedButton: {
+    width: 64,
+    height: 44,
+    borderRadius: radii.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  speedButtonGap: {
     marginLeft: 10,
   },
   transportRow: {

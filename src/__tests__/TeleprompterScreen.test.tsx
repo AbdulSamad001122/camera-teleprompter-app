@@ -3,9 +3,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
 import type { ReactNode } from 'react';
-import { Linking, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { AppState, Dimensions, Linking, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
 import { computeOverlayHeight } from '../components/TeleprompterStage';
 import { TeleprompterScreen } from '../screens/TeleprompterScreen';
 import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
@@ -205,6 +206,13 @@ async function renderMainScreen(): Promise<void> {
 }
 
 
+/** The settings object from the most recent AsyncStorage write. */
+function lastStored(): Record<string, unknown> {
+  return JSON.parse(
+    (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+  ) as Record<string, unknown>;
+}
+
 async function advance(ms: number): Promise<void> {
   await act(async () => {
     jest.advanceTimersByTime(ms);
@@ -332,13 +340,15 @@ describe('permissions', () => {
 // ---------------------------------------------------------------------------
 
 describe('camera, mirroring and quality', () => {
-  it('shows the front camera preview mirrored while native mirroring stays off', async () => {
+  it('mirrors the front camera recording while the preview shows the true view', async () => {
     await renderMainScreen();
 
     const props = mockCameraProps!;
     expect((props.device as DeviceLike).id).toBe('front-camera');
     expect(props.isActive).toBe(true);
-    expect(props.mirrorMode).toBe('off');
+    // Native mirroring is on (the saved video is mirrored) and the preview
+    // view is flipped back, so the screen shows the true, unmirrored view.
+    expect(props.mirrorMode).toBe('on');
     expect(cameraStyle().transform).toEqual([{ scaleX: -1 }]);
     expect(props.constraints).toEqual([{ fps: 30 }]);
     expect(props.outputs).toEqual([{ createRecorder: mockCreateRecorder }]);
@@ -348,6 +358,7 @@ describe('camera, mirroring and quality', () => {
       targetBitRate: 12_000_000,
       enableAudio: true,
       enableHigherResolutionCodecs: false,
+      enablePersistentRecorder: true,
       fileType: 'mp4',
     });
 
@@ -376,6 +387,7 @@ describe('camera, mirroring and quality', () => {
     await fireEvent.press(screen.getByTestId('flip-camera-button'));
     expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
     expect(cameraStyle().transform).toBeUndefined();
+    expect(mockCameraProps!.mirrorMode).toBe('off');
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
     await fireEvent.press(screen.getByTestId('quality-button'));
@@ -541,7 +553,7 @@ describe('script, font size and speed', () => {
     expect(screen.getByTestId('script-empty-state')).toBeOnTheScreen();
   });
 
-  it('adjusts font size from the size sheet and reading speed from the slider', async () => {
+  it('adjusts font size from the size sheet and reading speed with the −/+ buttons', async () => {
     await seedSettings({ script: 'Read this aloud', fontSize: 36, wpm: 140 });
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
@@ -552,10 +564,7 @@ describe('script, font size and speed', () => {
     expect(screen.getByTestId('font-size-sheet')).toBeOnTheScreen();
     expect(screen.getByTestId('font-size-value')).toHaveTextContent('36 pt');
 
-    const slider = screen.getByTestId('font-size-slider');
-    await fireEvent(slider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'increment' },
-    });
+    await fireEvent.press(screen.getByTestId('font-size-increase'));
     expect(screen.getByTestId('font-size-value')).toHaveTextContent('37 pt');
     expect(screen.getByTestId('script-text').props.style).toEqual(
       expect.arrayContaining([expect.objectContaining({ fontSize: 37 })]),
@@ -564,28 +573,17 @@ describe('script, font size and speed', () => {
       expect.arrayContaining([expect.objectContaining({ fontSize: 37 })]),
     );
 
-    await fireEvent(slider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'decrement' },
-    });
-    await fireEvent(slider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'decrement' },
-    });
+    await fireEvent.press(screen.getByTestId('font-size-decrease'));
+    await fireEvent.press(screen.getByTestId('font-size-decrease'));
     expect(screen.getByTestId('font-size-value')).toHaveTextContent('35 pt');
 
     await fireEvent.press(screen.getByTestId('font-size-sheet-close'));
     expect(screen.queryByTestId('font-size-sheet')).toBeNull();
 
-    const wpmSlider = screen.getByTestId('wpm-slider');
-    await fireEvent(wpmSlider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'increment' },
-    });
+    await fireEvent.press(screen.getByTestId('wpm-increase'));
     expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^145/);
-    await fireEvent(wpmSlider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'decrement' },
-    });
-    await fireEvent(wpmSlider, 'accessibilityAction', {
-      nativeEvent: { actionName: 'decrement' },
-    });
+    await fireEvent.press(screen.getByTestId('wpm-decrease'));
+    await fireEvent.press(screen.getByTestId('wpm-decrease'));
     expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^135/);
 
     await advance(300);
@@ -620,9 +618,8 @@ describe('recording', () => {
     expect(screen.getByTestId('font-decrease-button')).toBeEnabled();
     expect(screen.getByTestId('font-increase-button')).toBeEnabled();
     expect(screen.getByTestId('record-button')).toBeDisabled();
-    expect(screen.getByTestId('wpm-slider').props.accessibilityState).toEqual(
-      expect.objectContaining({ disabled: false }),
-    );
+    expect(screen.getByTestId('wpm-increase')).toBeEnabled();
+    expect(screen.getByTestId('wpm-decrease')).toBeEnabled();
     expect(mockCreateRecorder).not.toHaveBeenCalled();
 
     await advance(1000);
@@ -802,46 +799,55 @@ describe('computeOverlayHeight', () => {
 });
 
 describe('touch controls', () => {
-  it('maps touches on the speed slider to snapped WPM values and signals on release', async () => {
+  it('steps the speed with −/+, repeats while held, and saves on release', async () => {
     await seedSettings({ wpm: 140 });
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^140/));
-
-    const slider = screen.getByTestId('wpm-slider');
-    await fireEvent(slider, 'layout', {
-      nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 40 } },
-    });
     await advance(300); // let the hydrated settings flush
     (AsyncStorage.setItem as jest.Mock).mockClear();
 
-    const request = slider.props.onStartShouldSetResponder as () => boolean;
-    expect(request()).toBe(true);
-
-    // Track usable width is 300 - 22 (thumb) = 278; x = 11 + ratio * 278.
-    // Middle of the track -> 150 WPM.
-    await fireEvent(slider, 'responderGrant', { nativeEvent: { locationX: 150 } });
-    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 150 } });
-    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^150/);
-
-    // Moving left to the start of the track clamps to the minimum.
-    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 5 } });
-    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^60/);
-
-    // Moving past the right end clamps to the maximum and snaps to the step.
-    await fireEvent(slider, 'responderMove', { nativeEvent: { locationX: 298 } });
-    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^240/);
-
-    await fireEvent(slider, 'responderGrant', { nativeEvent: { locationX: 11 + 0.37 * 278 } });
-    await fireEvent(slider, 'responderRelease', { nativeEvent: { locationX: 11 + 0.37 * 278 } });
-    // 60 + 0.37 * 180 = 126.6 -> nearest 5 WPM step is 125.
-    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^125/);
+    // A tap is one 5 WPM step, saved straight away.
+    await fireEvent.press(screen.getByTestId('wpm-increase'));
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^145/);
+    await act(async () => {});
+    expect(lastStored().wpm).toBe(145);
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
+    // Holding repeats the step until the finger lifts.
+    const minus = screen.getByTestId('wpm-decrease');
+    await fireEvent(minus, 'pressIn');
+    await fireEvent(minus, 'longPress');
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^140/);
+    await advance(STEP_REPEAT_INTERVAL_MS * 3);
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^125/);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+    await fireEvent(minus, 'pressOut');
+    await act(async () => {});
+    expect(lastStored().wpm).toBe(125);
+    await advance(STEP_REPEAT_INTERVAL_MS * 3);
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^125/);
+
+    // The value never leaves the allowed range and the button dims at the limit.
+    for (let i = 0; i < 40; i += 1) await fireEvent.press(screen.getByTestId('wpm-decrease'));
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^60/);
+    expect(screen.getByTestId('wpm-decrease')).toBeDisabled();
+  });
+
+  it('stops a held −/+ repeat when the limit disables the button', async () => {
+    await seedSettings({ wpm: 230 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^230/));
     await advance(300);
-    const saved = JSON.parse(
-      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
-    ) as Record<string, unknown>;
-    expect(saved.wpm).toBe(125);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    const plus = screen.getByTestId('wpm-increase');
+    await fireEvent(plus, 'pressIn');
+    await fireEvent(plus, 'longPress');
+    await advance(STEP_REPEAT_INTERVAL_MS * 5);
+    expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^240/);
+    expect(screen.getByTestId('wpm-increase')).toBeDisabled();
+    await act(async () => {});
+    expect(lastStored().wpm).toBe(240);
   });
 
   it('lets the overlay be dragged near the lens and persists the position', async () => {
@@ -890,18 +896,17 @@ describe('touch controls', () => {
     expect(handle.props.pointerEvents).toBe('none');
   });
 
-  it('keeps the speed slider live while recording and locks it while saving', async () => {
+  it('keeps the speed buttons live while recording and locks them while saving', async () => {
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
     await pressRecordAndWaitForCountdownEnd();
 
-    const slider = screen.getByTestId('wpm-slider');
-    expect(slider.props.accessibilityState).toEqual(expect.objectContaining({ disabled: false }));
+    expect(screen.getByTestId('wpm-increase')).toBeEnabled();
+    expect(screen.getByTestId('wpm-decrease')).toBeEnabled();
 
     await fireEvent.press(screen.getByTestId('record-button'));
-    expect(screen.getByTestId('wpm-slider').props.accessibilityState).toEqual(
-      expect.objectContaining({ disabled: true }),
-    );
+    expect(screen.getByTestId('wpm-increase')).toBeDisabled();
+    expect(screen.getByTestId('wpm-decrease')).toBeDisabled();
     expect(screen.getByTestId('font-decrease-button')).toBeDisabled();
     expect(screen.getByTestId('font-increase-button')).toBeDisabled();
   });
@@ -1255,9 +1260,8 @@ describe('adjusting a take while recording', () => {
     const atOldSpeed = offsetNow();
     (AsyncStorage.setItem as jest.Mock).mockClear();
 
-    const slider = screen.getByTestId('wpm-slider');
     for (let step = 0; step < 4; step += 1) {
-      await fireEvent(slider, 'accessibilityAction', { nativeEvent: { actionName: 'decrement' } });
+      await fireEvent.press(screen.getByTestId('wpm-decrease'));
     }
     expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^100/);
 
@@ -1276,8 +1280,7 @@ describe('adjusting a take while recording', () => {
     await renderMeasuredScript();
     await pressRecordAndWaitForCountdownEnd();
     await fireEvent.press(screen.getByTestId('font-increase-button'));
-    const slider = screen.getByTestId('wpm-slider');
-    await fireEvent(slider, 'accessibilityAction', { nativeEvent: { actionName: 'increment' } });
+    await fireEvent.press(screen.getByTestId('wpm-increase'));
     await advance(300);
     screen.unmount();
     const stored = JSON.parse(
@@ -1557,5 +1560,396 @@ describe('video pause timing', () => {
     expect(recorder.pauseRecording).not.toHaveBeenCalled();
     await advance(2000);
     expect(recorder.pauseRecording).toHaveBeenCalledTimes(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Flipping the camera during a take
+// ---------------------------------------------------------------------------
+
+describe('flipping the camera while recording', () => {
+  it('switches cameras mid-take without ending or recreating the recording', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent(/^REC/);
+
+    const outputsBefore = mockCreateVideoOutput.mock.calls.length;
+    expect(screen.getByTestId('flip-camera-button')).toBeEnabled();
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
+
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('front-camera');
+
+    expect(mockCreateVideoOutput.mock.calls.length).toBe(outputsBefore);
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent(/^REC/);
+  });
+
+  it('keeps flip locked during the countdown and while saving', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(screen.getByTestId('flip-camera-button')).toBeEnabled();
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
+  });
+
+  it('does not offer a flip when the other camera cannot record at the take quality', async () => {
+    // Back camera at 1080p 60 fps; the front camera only does 30 fps.
+    await seedSettings({ script: 'Hello there', qualityId: '1080p60' });
+    await renderMainScreen();
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
+    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }]);
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
+    await fireEvent.press(screen.getByTestId('flip-camera-button'));
+    expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Overlay colours and opacity
+// ---------------------------------------------------------------------------
+
+describe('overlay appearance', () => {
+  function overlayStyle(): { backgroundColor?: string } {
+    return StyleSheet.flatten(
+      screen.getByTestId('script-overlay').props.style as StyleProp<ViewStyle>,
+    ) as { backgroundColor?: string };
+  }
+
+  function textColor(): unknown {
+    return (
+      StyleSheet.flatten(screen.getByTestId('script-text').props.style as StyleProp<ViewStyle>) as {
+        color?: string;
+      }
+    ).color;
+  }
+
+  it('changes the background colour, opacity and text colour and saves them', async () => {
+    await seedSettings({ script: 'Read this aloud' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    expect(overlayStyle().backgroundColor).toBe('rgba(8, 9, 14, 0.68)');
+    expect(textColor()).toBe('#FFFFFF');
+
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('overlay-opacity-value')).toHaveTextContent('68%');
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await fireEvent.press(screen.getByTestId('overlay-color-Navy'));
+    await act(async () => {});
+    expect(overlayStyle().backgroundColor).toBe('rgba(11, 31, 58, 0.68)');
+    expect(lastStored().overlayColor).toBe('#0B1F3A');
+    expect(screen.getByTestId('overlay-color-Navy').props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: true }),
+    );
+
+    await fireEvent.press(screen.getByTestId('overlay-opacity-decrease'));
+    await act(async () => {});
+    expect(screen.getByTestId('overlay-opacity-value')).toHaveTextContent('58%');
+    expect(overlayStyle().backgroundColor).toBe('rgba(11, 31, 58, 0.58)');
+    expect(lastStored().overlayOpacity).toBe(0.58);
+
+    for (let i = 0; i < 6; i += 1) {
+      await fireEvent.press(screen.getByTestId('overlay-opacity-increase'));
+    }
+    expect(screen.getByTestId('overlay-opacity-value')).toHaveTextContent('100%');
+    expect(screen.getByTestId('overlay-opacity-increase')).toBeDisabled();
+
+    await fireEvent.press(screen.getByTestId('text-color-Yellow'));
+    await act(async () => {});
+    expect(textColor()).toBe('#FFE066');
+    expect(lastStored().textColor).toBe('#FFE066');
+  });
+
+  it('restores the saved look on the next launch', async () => {
+    await seedSettings({
+      script: 'Read this aloud',
+      overlayColor: '#FFFFFF',
+      overlayOpacity: 0.3,
+      textColor: '#111111',
+    });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    expect(overlayStyle().backgroundColor).toBe('rgba(255, 255, 255, 0.3)');
+    expect(textColor()).toBe('#111111');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scrolling the script by hand
+// ---------------------------------------------------------------------------
+
+describe('scrolling the script with a finger', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  async function renderMeasured(extra: Record<string, unknown> = {}): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36, ...extra });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  function offsetNow(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    return style.transform?.[0]?.translateY ?? 0;
+  }
+
+  async function drag(from: number, to: number, release = true): Promise<void> {
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: from } });
+    // First move crosses the threshold; later moves scroll.
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: from - 10 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: to } });
+    if (release) await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: to } });
+  }
+
+  it('scrolls by hand while idle, within the script, and records from the top', async () => {
+    await renderMeasured();
+    expect(offsetNow()).toBe(-0);
+
+    // Finger moves up 200px past the threshold → text moves up 200px.
+    await drag(500, 290);
+    expect(offsetNow()).toBeCloseTo(-200, 0);
+
+    // Dragging far down stops at the top; far up stops at the end.
+    await drag(300, 2000);
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    await drag(3000, 0);
+    const end = offsetNow();
+    expect(end).toBeLessThan(-900);
+    await drag(3000, 0);
+    expect(offsetNow()).toBe(end);
+
+    await pressRecordAndWaitForCountdownEnd();
+    expect(offsetNow()).toBeCloseTo(0, 5);
+  });
+
+  it('a press on the script still counts as holding the screen', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 300 } });
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    const held = offsetNow();
+    await advance(1000);
+    expect(offsetNow()).toBe(held);
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 300 } });
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    await advance(1000);
+    expect(offsetNow()).toBeLessThan(held);
+  });
+
+  it('drags while recording, pauses the auto scroll under the finger, then continues', async () => {
+    // Hold-to-scroll: holding normally scrolls, but a drag takes over.
+    await renderMeasured({ holdMode: 'holdToScroll' });
+    await pressRecordAndWaitForCountdownEnd();
+
+    await drag(600, 300, false);
+    const dragged = offsetNow();
+    expect(dragged).toBeLessThan(-250);
+    await advance(1000);
+    expect(offsetNow()).toBe(dragged);
+
+    // Dragging back down rewinds.
+    await fireEvent(screen.getByTestId('script-viewport'), 'responderMove', {
+      nativeEvent: { pageY: 450 },
+    });
+    expect(offsetNow()).toBeCloseTo(dragged + 150, 0);
+    await fireEvent(screen.getByTestId('script-viewport'), 'responderRelease', {
+      nativeEvent: { pageY: 450 },
+    });
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+  });
+
+  it('scrolls by hand while the script is stopped with the pause button, and stays stopped', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    const stopped = offsetNow();
+
+    await drag(500, 400);
+    expect(offsetNow()).toBeCloseTo(stopped - 90, 0);
+    const moved = offsetNow();
+    await advance(1000);
+    expect(offsetNow()).toBe(moved);
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('script-pause-button'));
+    await advance(1000);
+    expect(offsetNow()).toBeLessThan(moved);
+  });
+
+  it('resumes the automatic scroll after dragging back from the end', async () => {
+    await renderMeasured({ wpm: 240 });
+    await pressRecordAndWaitForCountdownEnd();
+    await drag(3000, 0);
+    await waitFor(() => expect(screen.getByTestId('finished-badge')).toBeOnTheScreen());
+    const end = offsetNow();
+
+    await drag(100, 500);
+    expect(screen.queryByTestId('finished-badge')).toBeNull();
+    const rewound = offsetNow();
+    expect(rewound).toBeGreaterThan(end);
+    await advance(1000);
+    expect(offsetNow()).toBeLessThan(rewound);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Review follow-ups
+// ---------------------------------------------------------------------------
+
+describe('leaving the app and hand-scroll edge cases', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  async function renderMeasured(): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  function offsetNow(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    return style.transform?.[0]?.translateY ?? 0;
+  }
+
+  function sendAppState(next: 'active' | 'background'): void {
+    const listeners = (AppState.addEventListener as unknown as jest.Mock | undefined)?.mock;
+    if (listeners) {
+      for (const call of listeners.calls) {
+        if (call[0] === 'change') (call[1] as (state: string) => void)(next);
+      }
+    }
+  }
+
+  // Record AppState listeners so a test can send app-state changes. The
+  // listener keeps returning a removable subscription afterwards, because
+  // restoring jest-expo's own AppState mock leaves it returning undefined.
+  beforeEach(() => {
+    jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation(() => ({ remove: jest.fn() }) as never);
+  });
+
+  it('ends and saves the take when the app goes to the background', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+
+    await act(async () => sendAppState('background'));
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a countdown when the app goes to the background', async () => {
+    await renderMeasured();
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await act(async () => sendAppState('background'));
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    await advance(4000);
+    expect(mockCreateRecorder).not.toHaveBeenCalled();
+  });
+
+  it('shows the first line during the countdown after scrolling by hand', async () => {
+    await renderMeasured();
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 500 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 490 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 290 } });
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 290 } });
+    expect(offsetNow()).toBeLessThan(-150);
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(offsetNow()).toBeCloseTo(0, 5);
+  });
+
+  it('shows the end-of-script toast when the script is dragged to the end', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 3000 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 2990 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 0 } });
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 0 } });
+    expect(screen.getByTestId('toast')).toHaveTextContent(/^End of script/);
+    expect(screen.getByTestId('finished-badge')).toBeOnTheScreen();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Face centre guide
+// ---------------------------------------------------------------------------
+
+describe('face centre guide', () => {
+  it('shows a centred line and face outline by default, during a take too', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    const guide = screen.getByTestId('center-guide');
+    expect(guide.props.pointerEvents).toBe('none');
+    const face = StyleSheet.flatten(
+      screen.getByTestId('center-guide-face').props.style as StyleProp<ViewStyle>,
+    ) as { left: number; width: number };
+    // Horizontally centred on the screen.
+    expect(face.left * 2 + face.width).toBeCloseTo(Dimensions.get('window').width, 5);
+
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('center-guide')).toBeOnTheScreen();
+  });
+
+  it('turns off from Settings, saves the choice and stays off next launch', async () => {
+    await renderMainScreen();
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('center-guide-switch').props.value).toBe(true);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    await fireEvent(screen.getByTestId('center-guide-switch'), 'valueChange', false);
+    await act(async () => {});
+    expect(screen.queryByTestId('center-guide')).toBeNull();
+    expect(lastStored().showCenterGuide).toBe(false);
+
+    await fireEvent.press(screen.getByTestId('center-guide-row'));
+    await act(async () => {});
+    expect(screen.getByTestId('center-guide')).toBeOnTheScreen();
+    expect(lastStored().showCenterGuide).toBe(true);
+  });
+
+  it('stays hidden when it was turned off before', async () => {
+    await seedSettings({ showCenterGuide: false });
+    await renderMainScreen();
+    expect(screen.queryByTestId('center-guide')).toBeNull();
   });
 });

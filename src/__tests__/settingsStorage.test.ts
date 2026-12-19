@@ -21,8 +21,39 @@ describe('sanitizeSettings', () => {
       qualityId: '4k30',
       holdMode: 'holdToScroll',
       pauseVideoWithScript: false,
+      overlayColor: '#0B1F3A',
+      overlayOpacity: 0.4,
+      textColor: '#FFE066',
+      showCenterGuide: false,
     };
     expect(sanitizeSettings(input)).toEqual(input);
+  });
+
+  it('defaults the overlay look and repairs bad colours and opacities', () => {
+    expect(DEFAULT_SETTINGS).toEqual(
+      expect.objectContaining({
+        overlayColor: '#08090E',
+        overlayOpacity: 0.68,
+        textColor: '#FFFFFF',
+      }),
+    );
+    expect(
+      sanitizeSettings({ overlayColor: 'red', overlayOpacity: 'x', textColor: '#12345' }),
+    ).toEqual(
+      expect.objectContaining({
+        overlayColor: '#08090E',
+        overlayOpacity: 0.68,
+        textColor: '#FFFFFF',
+      }),
+    );
+    expect(
+      sanitizeSettings({ overlayColor: '#abcdef', overlayOpacity: 3, textColor: '#ffe066' }),
+    ).toEqual(
+      expect.objectContaining({ overlayColor: '#ABCDEF', overlayOpacity: 1, textColor: '#FFE066' }),
+    );
+    expect(sanitizeSettings({ overlayOpacity: -2 }).overlayOpacity).toBe(0);
+    expect(DEFAULT_SETTINGS.showCenterGuide).toBe(true);
+    expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
   });
 
   it('defaults to hold-to-pause with the video pausing along with the script', () => {

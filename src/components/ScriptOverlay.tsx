@@ -1,11 +1,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
   Text,
   View,
+  type GestureResponderEvent,
   type GestureResponderHandlers,
   type LayoutChangeEvent,
 } from 'react-native';
@@ -21,11 +22,23 @@ import {
 } from '../engine/scrollEngine';
 import { useTeleprompterScroll } from '../hooks/useTeleprompterScroll';
 import { updateScrollDiagnostics } from '../services/scrollDiagnostics';
+import {
+  OVERLAY_COLOR_DEFAULT,
+  OVERLAY_OPACITY_DEFAULT,
+  overlayPalette,
+  TEXT_COLOR_DEFAULT,
+  type OverlayPalette,
+} from '../engine/overlayAppearance';
 import { colors, radii, shadows } from '../theme';
 
-const TOP_FADE_COLORS = [colors.overlayEdge, 'rgba(8, 9, 14, 0)'] as const;
-const BOTTOM_FADE_COLORS = ['rgba(8, 9, 14, 0)', colors.overlayEdge] as const;
+const DEFAULT_PALETTE = overlayPalette(
+  OVERLAY_COLOR_DEFAULT,
+  OVERLAY_OPACITY_DEFAULT,
+  TEXT_COLOR_DEFAULT,
+);
 const HANDLE_HEIGHT = 26;
+/** Finger travel (px) before a press on the script becomes a scroll drag. */
+export const SCRIPT_DRAG_THRESHOLD = 6;
 const CONTENT_HORIZONTAL_PADDING = 20;
 
 export interface ScriptOverlayProps {
@@ -46,20 +59,30 @@ export interface ScriptOverlayProps {
   /** Toggle the overlay pause button (only shown while recording). */
   onTogglePause: () => void;
   recording: boolean;
+  /** True during the countdown: a hand-scrolled script jumps back to the top. */
+  preparing?: boolean;
   /** Dragging is only allowed while idle. */
   dragEnabled: boolean;
   /** Reports the scroll end so the top bar and control hint can follow it. */
   onReachedEndChange: (reachedEnd: boolean) => void;
   /** Called once when the script reaches its end during a take. */
   onScrollFinished: () => void;
+  /** Background, fade and text colours chosen in Settings. */
+  palette?: OverlayPalette;
+  /**
+   * A press on the script counts as holding the screen (the same as the
+   * HoldLayer behind it), so hold-to-pause / hold-to-scroll still work there.
+   */
+  onHoldChange?: (holding: boolean) => void;
   testID?: string;
 }
 
 /**
  * Floating, semi-transparent script panel near the camera lens. It measures
  * its own viewport and text, drives the scroll offset, fades at the top/bottom
- * edges, shows paused/finished badges, and ignores touches so a press anywhere
- * over the script pauses scrolling via the HoldLayer.
+ * edges and shows paused/finished badges. Dragging the script with a finger
+ * scrolls it by hand; a press that does not move acts like holding the
+ * screen anywhere else (reported through `onHoldChange`).
  */
 export function ScriptOverlay({
   script,
@@ -75,8 +98,22 @@ export function ScriptOverlay({
   dragEnabled,
   onReachedEndChange,
   onScrollFinished,
+  palette = DEFAULT_PALETTE,
+  onHoldChange,
+  preparing = false,
   testID = 'script-overlay',
 }: ScriptOverlayProps) {
+  // True while a finger is dragging the script by hand; the automatic
+  // scroll waits until the finger lifts.
+  const [dragging, setDragging] = useState(false);
+  const topFadeColors = useMemo(
+    () => [palette.fadeEdge, palette.fadeClear] as const,
+    [palette.fadeEdge, palette.fadeClear],
+  );
+  const bottomFadeColors = useMemo(
+    () => [palette.fadeClear, palette.fadeEdge] as const,
+    [palette.fadeEdge, palette.fadeClear],
+  );
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   // The measured text height plus the font size it was measured
   // at, so a mid-take font change can be bridged until the next layout pass.
@@ -147,14 +184,94 @@ export function ScriptOverlay({
     [fontSize],
   );
 
-  const { offset, reachedEnd } = useTeleprompterScroll({
+  const { offset, reachedEnd, scrollTo, getOffset } = useTeleprompterScroll({
     wordCount: paceWordCount,
     wpm,
     scrollableHeight,
     isActive: recording,
-    isPaused: paused,
+    isPaused: paused || dragging,
     onFinished: onScrollFinished,
   });
+
+  // ------------------------------------------------------------ finger scroll
+  // The viewport claims touches so the script can be dragged by hand at any
+  // time (idle, recording, or paused). A press that does not move behaves
+  // exactly like holding the screen elsewhere.
+  const gestureRef = useRef<{
+    startY: number;
+    lastY: number;
+    startOffset: number;
+    dragging: boolean;
+    holding: boolean;
+  } | null>(null);
+
+  // A take always starts from the first line, so show it during the
+  // countdown; and if a finger is still on the script when the offset is
+  // reset (countdown or take start), re-anchor the drag so it does not jump.
+  useEffect(() => {
+    if (preparing) scrollTo(0);
+    const gesture = gestureRef.current;
+    if (gesture) {
+      gesture.startY = gesture.lastY;
+      gesture.startOffset = 0;
+    }
+  }, [preparing, recording, scrollTo]);
+  const onHoldChangeRef = useRef(onHoldChange);
+  useEffect(() => {
+    onHoldChangeRef.current = onHoldChange;
+  }, [onHoldChange]);
+
+  const handleScriptGrant = useCallback(
+    (event: GestureResponderEvent) => {
+      gestureRef.current = {
+        startY: event.nativeEvent.pageY,
+        lastY: event.nativeEvent.pageY,
+        startOffset: getOffset(),
+        dragging: false,
+        holding: true,
+      };
+      onHoldChangeRef.current?.(true);
+    },
+    [getOffset],
+  );
+
+  const handleScriptMove = useCallback(
+    (event: GestureResponderEvent) => {
+      const gesture = gestureRef.current;
+      if (!gesture) return;
+      const pageY = event.nativeEvent.pageY;
+      gesture.lastY = pageY;
+      if (!gesture.dragging) {
+        if (Math.abs(pageY - gesture.startY) < SCRIPT_DRAG_THRESHOLD) return;
+        // Start from here so crossing the threshold does not jump the text.
+        gesture.dragging = true;
+        gesture.startY = pageY;
+        gesture.startOffset = getOffset();
+        setDragging(true);
+        return;
+      }
+      // Finger up → text moves up (later lines), like any scroll view.
+      scrollTo(gesture.startOffset - (pageY - gesture.startY));
+    },
+    [getOffset, scrollTo],
+  );
+
+  const handleScriptEnd = useCallback(() => {
+    const gesture = gestureRef.current;
+    gestureRef.current = null;
+    if (!gesture) return;
+    if (gesture.dragging) setDragging(false);
+    if (gesture.holding) onHoldChangeRef.current?.(false);
+  }, []);
+
+  // Never leave the screen "held" if the overlay unmounts mid-press.
+  useEffect(
+    () => () => {
+      if (gestureRef.current?.holding) onHoldChangeRef.current?.(false);
+      gestureRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     onReachedEndChange(reachedEnd);
@@ -199,7 +316,7 @@ export function ScriptOverlay({
       testID={testID}
       style={[
         styles.overlay,
-        { height, transform: [{ translateY: topOffset }] },
+        { height, backgroundColor: palette.background, transform: [{ translateY: topOffset }] },
         paused && styles.overlayPaused,
         showFinished && styles.overlayFinished,
       ]}
@@ -216,6 +333,59 @@ export function ScriptOverlay({
         <View style={styles.grabber} pointerEvents="none" />
       </View>
 
+
+      <View
+        testID="script-viewport"
+        style={styles.viewport}
+        onLayout={handleViewportLayout}
+        accessible={false}
+        onStartShouldSetResponder={() => true}
+        onMoveShouldSetResponder={() => true}
+        onResponderGrant={handleScriptGrant}
+        onResponderMove={handleScriptMove}
+        onResponderRelease={handleScriptEnd}
+        onResponderTerminate={handleScriptEnd}
+        onResponderTerminationRequest={() => false}
+      >
+        {hasScript ? (
+          <View
+            testID="script-content"
+            pointerEvents="none"
+            style={[
+              styles.content,
+              {
+                paddingTop: paddings.top,
+                paddingBottom: paddings.bottom,
+                transform: [{ translateY: -offset }],
+              },
+            ]}
+          >
+            <Text
+              testID="script-text"
+              style={[
+                styles.scriptText,
+                { fontSize, lineHeight, color: palette.text, textShadowColor: palette.textShadow },
+              ]}
+              onLayout={handleTextLayout}
+            >
+              {script}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.emptyState} testID="script-empty-state" pointerEvents="none">
+            <View style={styles.emptyIcon}>
+              <Ionicons name="document-text-outline" size={24} color={colors.textSecondary} />
+            </View>
+            <Text style={[styles.emptyTitle, { color: palette.text }]}>No script yet</Text>
+            <Text style={[styles.emptyBody, { color: palette.muted }]}>Tap Script below to paste or write your teleprompter text.</Text>
+          </View>
+        )}
+
+        <LinearGradient pointerEvents="none" colors={topFadeColors} style={styles.topFade} />
+        <LinearGradient pointerEvents="none" colors={bottomFadeColors} style={styles.bottomFade} />
+      </View>
+
+      {/* After the viewport so it sits above the draggable script. */}
       {recording ? (
         <Pressable
           testID="script-pause-button"
@@ -245,46 +415,6 @@ export function ScriptOverlay({
           )}
         </Pressable>
       ) : null}
-
-      <View
-        testID="script-viewport"
-        style={styles.viewport}
-        pointerEvents="none"
-        onLayout={handleViewportLayout}
-      >
-        {hasScript ? (
-          <View
-            testID="script-content"
-            style={[
-              styles.content,
-              {
-                paddingTop: paddings.top,
-                paddingBottom: paddings.bottom,
-                transform: [{ translateY: -offset }],
-              },
-            ]}
-          >
-            <Text
-              testID="script-text"
-              style={[styles.scriptText, { fontSize, lineHeight }]}
-              onLayout={handleTextLayout}
-            >
-              {script}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.emptyState} testID="script-empty-state">
-            <View style={styles.emptyIcon}>
-              <Ionicons name="document-text-outline" size={24} color={colors.textSecondary} />
-            </View>
-            <Text style={styles.emptyTitle}>No script yet</Text>
-            <Text style={styles.emptyBody}>Tap Script below to paste or write your teleprompter text.</Text>
-          </View>
-        )}
-
-        <LinearGradient pointerEvents="none" colors={TOP_FADE_COLORS} style={styles.topFade} />
-        <LinearGradient pointerEvents="none" colors={BOTTOM_FADE_COLORS} style={styles.bottomFade} />
-      </View>
 
       <View style={styles.badgeLayer} pointerEvents="none">
         {paused ? (

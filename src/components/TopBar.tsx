@@ -17,6 +17,7 @@ export interface TopBarProps {
   qualityLabel: string;
   /** True whenever the UI is locked (countdown, recording, saving). */
   locked: boolean;
+  /** Whether the flip button is usable right now (also during a take). */
   canFlip: boolean;
   onOpenQuality: () => void;
   onOpenSettings: () => void;
@@ -133,7 +134,7 @@ export function TopBar({
           name="camera-reverse-outline"
           onPress={onFlipCamera}
           accessibilityLabel="Switch camera"
-          disabled={!canFlip || locked}
+          disabled={!canFlip}
           testID="flip-camera-button"
           style={styles.flipButton}
         />

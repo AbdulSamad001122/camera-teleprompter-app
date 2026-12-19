@@ -13,6 +13,7 @@ import { CameraStage } from '../components/CameraStage';
 import { ControlBar } from '../components/ControlBar';
 import { CountdownOverlay } from '../components/CountdownOverlay';
 import { FontSizeSheet } from '../components/FontSizeSheet';
+import { CenterGuide } from '../components/CenterGuide';
 import { HoldLayer } from '../components/HoldLayer';
 import { PermissionScreen } from '../components/PermissionScreen';
 import { QualitySheet } from '../components/QualitySheet';
@@ -26,7 +27,9 @@ import {
   getAvailableQualityPresets,
   resolveQualityPreset,
   type QualityId,
+  type QualityPreset,
 } from '../engine/quality';
+import { clampOverlayOpacity, overlayPalette } from '../engine/overlayAppearance';
 import { isRecordingLocked } from '../engine/recordingMachine';
 import { clamp, clampFontSize, clampWpm, countWords } from '../engine/scrollEngine';
 import { useAppIsActive } from '../hooks/useAppIsActive';
@@ -119,11 +122,23 @@ export function TeleprompterScreen() {
   const canFlip = frontDevice != null && backDevice != null;
 
   const availablePresets = useMemo(() => getAvailableQualityPresets(device), [device]);
-  const preset = useMemo(
+  const resolvedPreset = useMemo(
     () => resolveQualityPreset(settings.qualityId, availablePresets),
     [settings.qualityId, availablePresets],
   );
+  // The preset is frozen for the length of a take: flipping cameras
+  // mid-take must not recreate the video output (that would end the file).
+  const [takePreset, setTakePreset] = useState<QualityPreset | null>(null);
+  const preset = takePreset ?? resolvedPreset;
   const videoOutput = useCameraVideoOutput(preset, micGranted);
+
+  // The other camera, and whether it can keep recording at the take's
+  // quality; only then is the flip button offered during a take.
+  const otherDevice = facing === 'front' ? backDevice : frontDevice;
+  const otherSupportsPreset = useMemo(
+    () => getAvailableQualityPresets(otherDevice).some((candidate) => candidate.id === preset.id),
+    [otherDevice, preset.id],
+  );
 
   // Surface a clear message if the device list never produces a camera.
   const [deviceWaitExpired, setDeviceWaitExpired] = useState(false);
@@ -192,6 +207,22 @@ export function TeleprompterScreen() {
   });
   const isRecording = status === 'recording';
   const locked = isRecordingLocked(status);
+  const canFlipNow = canFlip && (!locked || (isRecording && otherSupportsPreset));
+
+  // The persistent recorder (needed to flip mid-take) keeps recording when
+  // the camera is released, so leaving the app ends the take explicitly and
+  // saves what was recorded; a countdown in progress is cancelled.
+  useEffect(() => {
+    if (appIsActive) return;
+    if (status === 'recording') stop();
+    else if (status === 'countdown') cancel();
+  }, [appIsActive, status, stop, cancel]);
+
+  // Release the frozen take preset once the take is fully over.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === 'idle') setTakePreset(null);
+  }, [status]);
   const hasScript = countWords(settings.script) > 0;
 
   // ------------------------------------------------------------------ teleprompter scroll
@@ -265,27 +296,21 @@ export function TeleprompterScreen() {
   const closeDiagnostics = useCallback(() => setDiagnosticsOpen(false), []);
 
   // ------------------------------------------------------------------ handlers
-  const handleWpmChange = useCallback(
-    (wpm: number) => updateSettings({ wpm: clampWpm(wpm) }),
+  // −/+ steps read the newest value (a held button repeats faster than a
+  // render can be relied on); the debounce saves them, and the release of
+  // the button commits straight to storage.
+  const handleWpmStep = useCallback(
+    (delta: number) => updateSettings((current) => ({ wpm: clampWpm(current.wpm + delta) })),
     [updateSettings],
   );
-  const handleFontSizeChange = useCallback(
-    (fontSize: number) => updateSettings({ fontSize: clampFontSize(fontSize) }),
+  const handleFontStep = useCallback(
+    (delta: number) =>
+      updateSettings((current) => ({ fontSize: clampFontSize(current.fontSize + delta) })),
     [updateSettings],
   );
-  // Release of a slider (or a font step button) writes straight to storage
-  // instead of waiting for the debounce.
   const handleSettingsCommit = useCallback(() => {
     void saveSettingsNow();
   }, [saveSettingsNow]);
-  const handleFontStep = useCallback(
-    (delta: number) => {
-      updateSettings({ fontSize: clampFontSize(settings.fontSize + delta) });
-      void saveSettingsNow();
-      hapticSelection();
-    },
-    [settings.fontSize, updateSettings, saveSettingsNow],
-  );
   const handleOverlayPositionChange = useCallback(
     (overlayPosition: number) => updateSettings({ overlayPosition: clamp(overlayPosition, 0, 1) }),
     [updateSettings],
@@ -321,10 +346,46 @@ export function TeleprompterScreen() {
     },
     [updateSettings, saveSettingsNow],
   );
+  const handleCenterGuideChange = useCallback(
+    (showCenterGuide: boolean) => {
+      updateSettings({ showCenterGuide });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handleOverlayColorChange = useCallback(
+    (overlayColor: string) => {
+      updateSettings({ overlayColor });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handleTextColorChange = useCallback(
+    (textColor: string) => {
+      updateSettings({ textColor });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handleOverlayOpacityStep = useCallback(
+    (delta: number) =>
+      updateSettings((current) => ({
+        overlayOpacity: clampOverlayOpacity(current.overlayOpacity + delta),
+      })),
+    [updateSettings],
+  );
+  const overlayColors = useMemo(
+    () => overlayPalette(settings.overlayColor, settings.overlayOpacity, settings.textColor),
+    [settings.overlayColor, settings.overlayOpacity, settings.textColor],
+  );
   const handleFlipCamera = useCallback(() => {
+    if (!canFlipNow) return;
     setFacing((current) => (current === 'front' ? 'back' : 'front'));
     hapticSelection();
-  }, []);
+  }, [canFlipNow]);
   const handleRecordPress = useCallback(() => {
     if (status === 'recording') {
       stop();
@@ -332,9 +393,10 @@ export function TeleprompterScreen() {
       // A stale hold flag from an earlier idle touch must never pause a new take.
       setIsHolding(false);
       setScriptPaused(false);
+      setTakePreset(resolvedPreset);
       start();
     }
-  }, [status, start, stop]);
+  }, [status, start, stop, resolvedPreset]);
 
   // ------------------------------------------------------------------ render states
   if (!hydrated) {
@@ -404,6 +466,8 @@ export function TeleprompterScreen() {
         onError={handleCameraError}
       />
 
+      {settings.showCenterGuide ? <CenterGuide /> : null}
+
       {appIsActive ? <HoldLayer onHoldChange={handleHoldChange} /> : null}
 
       <View
@@ -421,7 +485,7 @@ export function TeleprompterScreen() {
           reachedEnd={reachedEnd}
           qualityLabel={preset.label}
           locked={locked}
-          canFlip={canFlip}
+          canFlip={canFlipNow}
           onOpenQuality={openQuality}
           onOpenSettings={openSettingsSheet}
           onFlipCamera={handleFlipCamera}
@@ -439,13 +503,16 @@ export function TeleprompterScreen() {
           scriptPaused={scriptPaused}
           onTogglePause={handleTogglePause}
           recording={isRecording}
+          preparing={status === 'countdown' || status === 'starting'}
           onReachedEndChange={setReachedEnd}
           onScrollFinished={handleScrollFinished}
+          palette={overlayColors}
+          onHoldChange={handleHoldChange}
         />
 
         <ControlBar
           wpm={settings.wpm}
-          onWpmChange={handleWpmChange}
+          onWpmStep={handleWpmStep}
           onSettingsCommit={handleSettingsCommit}
           fontSize={settings.fontSize}
           onOpenFontSize={openFontSize}
@@ -479,7 +546,7 @@ export function TeleprompterScreen() {
       <FontSizeSheet
         visible={fontSizeOpen}
         fontSize={settings.fontSize}
-        onChange={handleFontSizeChange}
+        onStep={handleFontStep}
         onCommit={handleSettingsCommit}
         onClose={closeFontSize}
       />
@@ -498,6 +565,15 @@ export function TeleprompterScreen() {
         videoPauseSupported={VIDEO_PAUSE_SUPPORTED}
         onHoldModeChange={handleHoldModeChange}
         onPauseVideoChange={handlePauseVideoChange}
+        overlayColor={settings.overlayColor}
+        overlayOpacity={settings.overlayOpacity}
+        textColor={settings.textColor}
+        onOverlayColorChange={handleOverlayColorChange}
+        onOverlayOpacityStep={handleOverlayOpacityStep}
+        onTextColorChange={handleTextColorChange}
+        onAppearanceCommit={handleSettingsCommit}
+        showCenterGuide={settings.showCenterGuide}
+        onCenterGuideChange={handleCenterGuideChange}
         onClose={closeSettingsSheet}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />

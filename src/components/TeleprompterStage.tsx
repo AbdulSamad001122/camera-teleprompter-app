@@ -7,6 +7,7 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 
+import type { OverlayPalette } from '../engine/overlayAppearance';
 import { ScriptOverlay } from './ScriptOverlay';
 
 export interface TeleprompterStageProps {
@@ -23,8 +24,14 @@ export interface TeleprompterStageProps {
   scriptPaused: boolean;
   onTogglePause: () => void;
   recording: boolean;
+  /** True during the countdown, so the script shows from its first line. */
+  preparing?: boolean;
   onReachedEndChange: (reachedEnd: boolean) => void;
   onScrollFinished: () => void;
+  /** Overlay colours from Settings (defaults to the dark theme). */
+  palette?: OverlayPalette;
+  /** A press on the script counts as holding the screen. */
+  onHoldChange?: (holding: boolean) => void;
 }
 
 /**
@@ -59,8 +66,11 @@ export function TeleprompterStage({
   scriptPaused,
   onTogglePause,
   recording,
+  preparing,
   onReachedEndChange,
   onScrollFinished,
+  palette,
+  onHoldChange,
 }: TeleprompterStageProps) {
   const [stageHeight, setStageHeight] = useState(0);
   const [overlayTop, setOverlayTop] = useState(0);
@@ -152,9 +162,12 @@ export function TeleprompterStage({
           scriptPaused={scriptPaused}
           onTogglePause={onTogglePause}
           recording={recording}
+          preparing={preparing}
           dragEnabled={dragEnabled}
           onReachedEndChange={onReachedEndChange}
           onScrollFinished={onScrollFinished}
+          palette={palette}
+          onHoldChange={onHoldChange}
         />
       ) : null}
     </View>

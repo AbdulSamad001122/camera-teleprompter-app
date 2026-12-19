@@ -49,16 +49,22 @@ export const MIN_RECORDED_BEFORE_PAUSE_MS = 1000;
 export const NATIVE_START_GRACE_MS = 2000;
 
 /**
- * VisionCamera can pause a recording on Android, and on iOS only from iOS 18.
+ * VisionCamera can pause a recording on Android. On iOS the standard movie
+ * output can only pause from iOS 18, but the persistent recorder this app
+ * uses (see useCameraVideoOutput) pauses on any version.
  */
-export function isVideoPauseSupported(os: string, version: unknown): boolean {
-  if (os !== 'ios') return true;
+export function isVideoPauseSupported(
+  os: string,
+  version: unknown,
+  persistentRecorder = false,
+): boolean {
+  if (os !== 'ios' || persistentRecorder) return true;
   const major = Number.parseInt(String(version), 10);
   // Unknown version: try it; the retry cap stops if the recorder refuses.
   return !Number.isFinite(major) || major >= 18;
 }
 
-export const VIDEO_PAUSE_SUPPORTED = isVideoPauseSupported(Platform.OS, Platform.Version);
+export const VIDEO_PAUSE_SUPPORTED = isVideoPauseSupported(Platform.OS, Platform.Version, true);
 
 /**
  * Owns the recording lifecycle: 3-2-1 countdown, VisionCamera recorder

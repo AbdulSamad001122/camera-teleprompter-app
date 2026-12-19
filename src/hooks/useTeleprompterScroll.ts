@@ -21,6 +21,14 @@ export interface TeleprompterScrollResult {
   reachedEnd: boolean;
   /** Jump back to the top and clear the finished flag. */
   reset: () => void;
+  /**
+   * Move the script to an offset (clamped to the scroll range), e.g. while
+   * the user drags it with a finger. Moving back from the end lets the
+   * automatic scroll continue from the new position.
+   */
+  scrollTo: (offset: number) => void;
+  /** The current, unclamped-by-render offset (read synchronously). */
+  getOffset: () => number;
 }
 
 /**
@@ -57,15 +65,14 @@ export function useTeleprompterScroll({
   const pxPerSec = wpmToPxPerSec(wpm, wordCount, scrollableHeight);
   const visibleOffset = Math.min(offset, maxOffset);
 
-  // Everything returns to the top whenever no take is running (after stop,
-  // cancel, failure, idle, and during the countdown). Adjusting state during
-  // render is React's supported pattern for reacting to a prop change.
+  // Everything returns to the top when a take starts and when it ends (stop,
+  // cancel, failure), so a script scrolled by hand while idle still records
+  // from the first line. Adjusting state during render is React's supported
+  // pattern for reacting to a prop change.
   if (isActive !== previousActive) {
     setPreviousActive(isActive);
-    if (!isActive) {
-      setOffset(0);
-      setReachedEnd(false);
-    }
+    setOffset(0);
+    setReachedEnd(false);
   }
 
   const offsetRef = useRef(0);
@@ -109,8 +116,10 @@ export function useTeleprompterScroll({
     }
   }, [pxPerSec, maxOffset]);
 
-  useEffect(() => {
-    if (isActive) return;
+  const activeRef = useRef(isActive);
+  useLayoutEffect(() => {
+    if (activeRef.current === isActive) return;
+    activeRef.current = isActive;
     offsetRef.current = 0;
     lastTickRef.current = null;
     finishedRef.current = false;
@@ -147,10 +156,14 @@ export function useTeleprompterScroll({
       offsetRef.current = next;
       setOffset(next);
 
-      if (next >= metrics.maxOffset && !finishedRef.current) {
-        finishedRef.current = true;
+      if (next >= metrics.maxOffset) {
         setReachedEnd(true);
-        onFinishedRef.current?.();
+        // Fires once per take, even if the user scrolls back and the
+        // script reaches the end a second time.
+        if (!finishedRef.current) {
+          finishedRef.current = true;
+          onFinishedRef.current?.();
+        }
       }
     }, SCROLL_TICK_MS);
 
@@ -168,5 +181,26 @@ export function useTeleprompterScroll({
     setReachedEnd(false);
   }, []);
 
-  return { offset: visibleOffset, reachedEnd, reset };
+  const scrollTo = useCallback((target: number) => {
+    const max = metricsRef.current.maxOffset;
+    const next = Math.min(Math.max(Number.isFinite(target) ? target : 0, 0), max);
+    offsetRef.current = next;
+    setOffset(next);
+    // Dragging back from the end lets the automatic scroll resume; dragging
+    // all the way down counts as the end (and, once per take, reports it).
+    if (!activeRef.current) return;
+    const atEnd = max > 0 && next >= max;
+    setReachedEnd(atEnd);
+    if (atEnd && !finishedRef.current) {
+      finishedRef.current = true;
+      onFinishedRef.current?.();
+    }
+  }, []);
+
+  const getOffset = useCallback(
+    () => Math.min(offsetRef.current, metricsRef.current.maxOffset),
+    [],
+  );
+
+  return { offset: visibleOffset, reachedEnd, reset, scrollTo, getOffset };
 }

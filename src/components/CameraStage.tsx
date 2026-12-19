@@ -6,7 +6,10 @@ export interface CameraStageProps {
   device: CameraDevice | undefined;
   videoOutput: CameraVideoOutput;
   fps: number;
-  /** Front camera preview should read like a mirror (saved video stays unmirrored). */
+  /**
+   * Front camera: the saved video is mirrored, while the preview on screen
+   * shows the true (unmirrored) view.
+   */
   mirrored: boolean;
   /** False while the app is in the background, which releases the camera. */
   isActive: boolean;
@@ -16,10 +19,11 @@ export interface CameraStageProps {
 /**
  * Full-screen camera preview.
  *
- * The session records with `mirrorMode="off"` so the video file is never
- * mirrored. On the front camera the preview view itself is flipped with
- * `scaleX: -1`, giving the familiar mirror preview while keeping the saved
- * recording clean.
+ * VisionCamera applies one `mirrorMode` to every output, the preview
+ * included. On the front camera it is `"on"`, so the recorded file is
+ * mirrored; the preview view is then flipped back with `scaleX: -1`, so while
+ * recording the screen shows the true view (raise your right hand and it
+ * appears on the left). The back camera is never mirrored.
  */
 export const CameraStage = memo(function CameraStage({
   device,
@@ -44,7 +48,7 @@ export const CameraStage = memo(function CameraStage({
         isActive={isActive}
         outputs={outputs}
         constraints={constraints}
-        mirrorMode="off"
+        mirrorMode={mirrored ? 'on' : 'off'}
         orientationSource="interface"
         onError={onError}
       />

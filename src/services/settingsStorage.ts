@@ -8,6 +8,13 @@ import {
   WPM_DEFAULT,
 } from '../engine/scrollEngine';
 import {
+  clampOverlayOpacity,
+  isHexColor,
+  OVERLAY_COLOR_DEFAULT,
+  OVERLAY_OPACITY_DEFAULT,
+  TEXT_COLOR_DEFAULT,
+} from '../engine/overlayAppearance';
+import {
   DEFAULT_QUALITY_ID,
   isQualityId,
   type QualityId,
@@ -42,6 +49,14 @@ export interface AppSettings {
   holdMode: HoldMode;
   /** When the script is stopped, pause the video too (resumes with the script). */
   pauseVideoWithScript: boolean;
+  /** Script overlay background colour, `#RRGGBB`. */
+  overlayColor: string;
+  /** Script overlay background opacity, 0 (clear) to 1 (solid). */
+  overlayOpacity: number;
+  /** Script text colour, `#RRGGBB`. */
+  textColor: string;
+  /** Show a centre line and face outline to help keep the face centred. */
+  showCenterGuide: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -52,6 +67,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   qualityId: DEFAULT_QUALITY_ID,
   holdMode: 'holdToPause',
   pauseVideoWithScript: true,
+  overlayColor: OVERLAY_COLOR_DEFAULT,
+  overlayOpacity: OVERLAY_OPACITY_DEFAULT,
+  textColor: TEXT_COLOR_DEFAULT,
+  showCenterGuide: true,
 };
 
 /**
@@ -83,7 +102,35 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       ? record.pauseVideoWithScript
       : DEFAULT_SETTINGS.pauseVideoWithScript;
 
-  return { script, wpm, fontSize, overlayPosition, qualityId, holdMode, pauseVideoWithScript };
+  const overlayColor = isHexColor(record.overlayColor)
+    ? record.overlayColor.toUpperCase()
+    : DEFAULT_SETTINGS.overlayColor;
+  const overlayOpacity =
+    typeof record.overlayOpacity === 'number' && Number.isFinite(record.overlayOpacity)
+      ? clampOverlayOpacity(record.overlayOpacity)
+      : DEFAULT_SETTINGS.overlayOpacity;
+  const textColor = isHexColor(record.textColor)
+    ? record.textColor.toUpperCase()
+    : DEFAULT_SETTINGS.textColor;
+
+  const showCenterGuide =
+    typeof record.showCenterGuide === 'boolean'
+      ? record.showCenterGuide
+      : DEFAULT_SETTINGS.showCenterGuide;
+
+  return {
+    script,
+    wpm,
+    fontSize,
+    overlayPosition,
+    qualityId,
+    holdMode,
+    pauseVideoWithScript,
+    overlayColor,
+    overlayOpacity,
+    textColor,
+    showCenterGuide,
+  };
 }
 
 /** Load persisted settings. Never throws; falls back to defaults. */

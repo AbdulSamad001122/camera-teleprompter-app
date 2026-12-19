@@ -9,11 +9,19 @@ import {
 
 const SAVE_DEBOUNCE_MS = 250;
 
+export type SettingsPatch =
+  | Partial<AppSettings>
+  | ((current: AppSettings) => Partial<AppSettings>);
+
 export interface UseSettingsResult {
   settings: AppSettings;
   /** True once stored settings have been read (or loading failed). */
   hydrated: boolean;
-  updateSettings: (patch: Partial<AppSettings>) => void;
+  /**
+   * Merge a patch into the settings. A function receives the newest settings,
+   * so repeated steps from a held −/+ button never read a stale value.
+   */
+  updateSettings: (patch: SettingsPatch) => void;
   /** Persist the latest settings immediately and cancel the pending debounce. */
   saveSettingsNow: () => Promise<void>;
 }
@@ -65,10 +73,11 @@ export function useSettings(): UseSettingsResult {
     [],
   );
 
-  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+  const updateSettings = useCallback((patch: SettingsPatch) => {
     // Compute from `latestRef` rather than inside the state updater so rapid
     // consecutive patches (and an immediate save) always see the newest value.
-    const next = { ...latestRef.current, ...patch };
+    const current = latestRef.current;
+    const next = { ...current, ...(typeof patch === 'function' ? patch(current) : patch) };
     latestRef.current = next;
     setSettings(next);
   }, []);

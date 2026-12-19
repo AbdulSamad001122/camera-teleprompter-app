@@ -1,27 +1,31 @@
+import { Ionicons } from '@expo/vector-icons';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { clampFontSize, FONT_SIZE_MAX, FONT_SIZE_MIN, lineHeightFor } from '../engine/scrollEngine';
 import { colors, radii, spacing } from '../theme';
-import { hapticSelection } from '../utils/haptics';
 import { Sheet } from './Sheet';
-import { Slider } from './Slider';
+import { StepButton } from './StepButton';
 
 export interface FontSizeSheetProps {
   visible: boolean;
   fontSize: number;
-  onChange: (fontSize: number) => void;
-  /** Called when a slider drag ends, so the size is saved immediately. */
+  /** Change the size by a number of points (−/+ buttons). */
+  onStep: (delta: number) => void;
+  /** Called when a −/+ tap or hold ends, so the size is saved immediately. */
   onCommit?: () => void;
   onClose: () => void;
 }
 
 const PREVIEW_TEXT = 'Your script appears at this size while you read it.';
 
-/** Bottom sheet with a live preview and a slider for the script font size. */
+/** Points added or removed by one tap on − / + in the sheet. */
+const SHEET_FONT_STEP = 1;
+
+/** Bottom sheet with a live preview and −/+ buttons for the script font size. */
 export function FontSizeSheet({
   visible,
   fontSize,
-  onChange,
+  onStep,
   onCommit,
   onClose,
 }: FontSizeSheetProps) {
@@ -47,32 +51,39 @@ export function FontSizeSheet({
         </Text>
       </View>
 
-      <View style={styles.sliderRow}>
-        <Text style={styles.aaSmall} pointerEvents="none">
-          Aa
-        </Text>
-        <Slider
-          value={clamped}
-          min={FONT_SIZE_MIN}
-          max={FONT_SIZE_MAX}
-          step={1}
-          onChange={onChange}
-          onSlidingComplete={() => {
-            hapticSelection();
-            onCommit?.();
-          }}
-          accessibilityLabel="Script font size"
-          formatValue={(value) => `${value} points`}
-          testID="font-size-slider"
-          style={styles.slider}
-        />
-        <Text style={styles.aaLarge} pointerEvents="none">
-          Aa
-        </Text>
+      <View style={styles.stepRow}>
+        <StepButton
+          onStep={() => onStep(-SHEET_FONT_STEP)}
+          onCommit={onCommit}
+          disabled={clamped <= FONT_SIZE_MIN}
+          accessibilityLabel={`Smaller text, currently ${clamped} points`}
+          testID="font-size-decrease"
+          style={styles.stepButton}
+          containerStyle={styles.stepCell}
+          pressedStyle={styles.stepButtonPressed}
+          disabledStyle={styles.stepButtonDisabled}
+        >
+          <Ionicons name="remove" size={18} color={colors.text} />
+          <Text style={styles.aaSmall}>A</Text>
+        </StepButton>
+        <StepButton
+          onStep={() => onStep(SHEET_FONT_STEP)}
+          onCommit={onCommit}
+          disabled={clamped >= FONT_SIZE_MAX}
+          accessibilityLabel={`Larger text, currently ${clamped} points`}
+          testID="font-size-increase"
+          style={styles.stepButton}
+          containerStyle={[styles.stepCell, styles.stepButtonGap]}
+          pressedStyle={styles.stepButtonPressed}
+          disabledStyle={styles.stepButtonDisabled}
+        >
+          <Ionicons name="add" size={18} color={colors.text} />
+          <Text style={styles.aaLarge}>A</Text>
+        </StepButton>
       </View>
 
       <Text style={styles.caption}>
-        Font size changes how large the script looks. Reading speed stays the same in words per minute. Your size is saved automatically and kept for next time. While recording, use A− and A+ next to the record button.
+        Font size changes how large the script looks. Reading speed stays the same in words per minute. Tap − or + for one point, or hold to change it quickly. Your size is saved automatically and kept for next time. While recording, use A− and A+ next to the record button.
       </Text>
     </Sheet>
   );
@@ -114,27 +125,45 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
-  sliderRow: {
+  stepRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: spacing.xs,
+    marginTop: spacing.md,
+  },
+  stepCell: {
+    flex: 1,
+  },
+  stepButton: {
+    height: 52,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  stepButtonGap: {
+    marginLeft: spacing.md,
+  },
+  stepButtonPressed: {
+    opacity: 0.75,
+    transform: [{ scale: 0.97 }],
+  },
+  stepButtonDisabled: {
+    opacity: 0.4,
   },
   aaSmall: {
+    marginLeft: 6,
     color: colors.textSecondary,
     fontSize: 14,
     fontWeight: '700',
-    width: 30,
   },
   aaLarge: {
+    marginLeft: 6,
     color: colors.text,
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '700',
-    width: 42,
-    textAlign: 'right',
-  },
-  slider: {
-    flex: 1,
-    marginHorizontal: spacing.md,
   },
   caption: {
     marginTop: spacing.md,
