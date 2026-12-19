@@ -11,6 +11,7 @@ import {
   countWords,
   estimateReadSeconds,
   estimateTextHeight,
+  letterSpacingFor,
   FONT_SIZE_DEFAULT,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -127,14 +128,15 @@ describe('estimateTextHeight', () => {
   });
 
   it('counts wrapped lines and blank paragraphs conservatively', () => {
-    // 10 px per char at font size 20; 100 px fits 10 chars per line.
-    expect(estimateTextHeight('abcdefghij', 20, 100)).toBe(Math.round(20 * LINE_HEIGHT_RATIO));
-    expect(estimateTextHeight('abcdefghijk', 20, 100)).toBe(
-      2 * Math.round(20 * LINE_HEIGHT_RATIO),
-    );
-    expect(estimateTextHeight('one\n\ntwo', 20, 100)).toBe(
-      3 * Math.round(20 * LINE_HEIGHT_RATIO),
-    );
+    // 11 px per char at font size 20 (10 px glyph + 1 px letter spacing); 100 px fits 9.
+    expect(estimateTextHeight('abcdefghi', 20, 100)).toBe(Math.round(20 * LINE_HEIGHT_RATIO));
+    expect(estimateTextHeight('abcdefghij', 20, 100)).toBe(2 * Math.round(20 * LINE_HEIGHT_RATIO));
+    expect(estimateTextHeight('one\n\ntwo', 20, 100)).toBe(3 * Math.round(20 * LINE_HEIGHT_RATIO));
+  });
+
+  it('spaces letters in proportion to the font size', () => {
+    expect(letterSpacingFor(20)).toBe(1);
+    expect(letterSpacingFor(36)).toBe(1.8);
   });
 
   it('gives a long script a positive scroll range even before native layout', () => {

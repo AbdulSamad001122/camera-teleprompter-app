@@ -3,7 +3,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
 import type { ReactNode } from 'react';
-import { AppState, Dimensions, Linking, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import {
+  AppState,
+  Dimensions,
+  Linking,
+  StyleSheet,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
@@ -63,6 +70,9 @@ interface PermissionState {
 
 let mockCameraProps: Record<string, unknown> | null = null;
 const mockUseCameraDevice = jest.fn();
+const mockFocusTo = jest.fn((..._args: unknown[]) => Promise.resolve());
+const mockSetExposureBias = jest.fn((_bias: number) => Promise.resolve());
+const mockSetZoom = jest.fn((_zoom: number) => Promise.resolve());
 const mockUseCameraPermission = jest.fn();
 const mockUseMicrophonePermission = jest.fn();
 const mockCreateVideoOutput = jest.fn();
@@ -73,11 +83,18 @@ jest.mock('react-native-vision-camera', () => {
   const ReactLib = require('react');
   const { View: RNView } = require('react-native');
 
-  function MockCamera(props: Record<string, unknown>) {
-    mockCameraProps = props;
-    return ReactLib.createElement(RNView, { testID: 'camera-view' });
+  // A class so a `ref` to it exposes `focusTo`, like the real CameraRef.
+  class MockCamera extends ReactLib.Component<Record<string, unknown>> {
+    static displayName = 'MockCamera';
+    controller = { setExposureBias: mockSetExposureBias, setZoom: mockSetZoom };
+    focusTo(...args: unknown[]) {
+      return mockFocusTo(...args);
+    }
+    render() {
+      mockCameraProps = this.props;
+      return ReactLib.createElement(RNView, { testID: 'camera-view' });
+    }
   }
-  MockCamera.displayName = 'MockCamera';
 
   return {
     Camera: MockCamera,
@@ -143,6 +160,14 @@ interface DeviceLike {
   localizedName: string;
   getSupportedResolutions: jest.Mock;
   supportedFPSRanges: { min: number; max: number }[];
+  supportsExposureBias: boolean;
+  minExposureBias: number;
+  maxExposureBias: number;
+  supportsExposureMetering: boolean;
+  supportsFocusMetering: boolean;
+  supportsWhiteBalanceMetering: boolean;
+  minZoom: number;
+  maxZoom: number;
 }
 
 function createDevice(
@@ -162,6 +187,14 @@ function createDevice(
     localizedName: position === 'front' ? 'Front Camera' : 'Back Camera',
     getSupportedResolutions: jest.fn(() => resolutions),
     supportedFPSRanges: fpsRanges,
+    supportsExposureBias: true,
+    minExposureBias: -1.5,
+    maxExposureBias: 1.5,
+    supportsExposureMetering: true,
+    supportsFocusMetering: position === 'back',
+    supportsWhiteBalanceMetering: true,
+    minZoom: 1,
+    maxZoom: 1.8,
   };
 }
 
@@ -207,12 +240,12 @@ async function renderMainScreen(): Promise<void> {
   });
 }
 
-
 /** The settings object from the most recent AsyncStorage write. */
 function lastStored(): Record<string, unknown> {
-  return JSON.parse(
-    (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
-  ) as Record<string, unknown>;
+  return JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string) as Record<
+    string,
+    unknown
+  >;
 }
 
 async function advance(ms: number): Promise<void> {
@@ -352,7 +385,7 @@ describe('camera, mirroring and quality', () => {
     // view is flipped back, so the screen shows the true, unmirrored view.
     expect(props.mirrorMode).toBe('on');
     expect(cameraStyle().transform).toEqual([{ scaleX: -1 }]);
-    expect(props.constraints).toEqual([{ fps: 30 }]);
+    expect(props.constraints).toEqual([{ binned: true }]);
     expect(props.outputs).toEqual([{ createRecorder: mockCreateRecorder }]);
 
     expect(mockCreateVideoOutput).toHaveBeenCalledWith({
@@ -399,7 +432,7 @@ describe('camera, mirroring and quality', () => {
 
     await fireEvent.press(screen.getByTestId('quality-option-1080p60'));
     expect(screen.queryByTestId('quality-sheet')).toBeNull();
-    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }]);
+    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }, { binned: true }]);
     expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         targetResolution: { width: 1080, height: 1920 },
@@ -410,7 +443,8 @@ describe('camera, mirroring and quality', () => {
 
     await fireEvent.press(screen.getByTestId('quality-button'));
     await fireEvent.press(screen.getByTestId('quality-option-4k30'));
-    expect(mockCameraProps!.constraints).toEqual([{ fps: 30 }]);
+    // 4K skips the binned low-noise mode so it keeps full resolution.
+    expect(mockCameraProps!.constraints).toEqual([]);
     expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         targetResolution: { width: 2160, height: 3840 },
@@ -532,7 +566,9 @@ describe('script, font size and speed', () => {
   it('discards an unsaved draft, keeps the saved script on close, and can clear it', async () => {
     await seedSettings({ script: 'Original script' });
     await renderMainScreen();
-    await waitFor(() => expect(screen.getByTestId('script-text')).toHaveTextContent('Original script'));
+    await waitFor(() =>
+      expect(screen.getByTestId('script-text')).toHaveTextContent('Original script'),
+    );
 
     await fireEvent.press(screen.getByTestId('script-button'));
     expect(screen.getByTestId('script-word-count')).toHaveTextContent('2 words');
@@ -1133,9 +1169,10 @@ describe('adjusting a take while recording', () => {
   }
 
   function lastSaved(): Record<string, unknown> {
-    return JSON.parse(
-      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
-    ) as Record<string, unknown>;
+    return JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string) as Record<
+      string,
+      unknown
+    >;
   }
 
   it('shows the pause button only during a take and toggles the script until tapped again', async () => {
@@ -1285,9 +1322,10 @@ describe('adjusting a take while recording', () => {
     await fireEvent.press(screen.getByTestId('wpm-increase'));
     await advance(300);
     screen.unmount();
-    const stored = JSON.parse(
-      (await AsyncStorage.getItem(SETTINGS_STORAGE_KEY)) ?? '{}',
-    ) as Record<string, unknown>;
+    const stored = JSON.parse((await AsyncStorage.getItem(SETTINGS_STORAGE_KEY)) ?? '{}') as Record<
+      string,
+      unknown
+    >;
     expect(stored).toEqual(expect.objectContaining({ wpm: 125, fontSize: 38, script: SCRIPT }));
 
     await renderMainScreen();
@@ -1325,9 +1363,10 @@ describe('settings sheet', () => {
   }
 
   function stored(): Record<string, unknown> {
-    return JSON.parse(
-      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
-    ) as Record<string, unknown>;
+    return JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string) as Record<
+      string,
+      unknown
+    >;
   }
 
   it('opens from the gear, shows the defaults, and saves changes straight away', async () => {
@@ -1353,7 +1392,6 @@ describe('settings sheet', () => {
     await act(async () => {});
     expect(stored().pauseVideoWithScript).toBe(false);
     expect(screen.getByTestId('pause-video-switch').props.value).toBe(false);
-
   });
 
   it('shows the saved choices when the app starts again', async () => {
@@ -1514,7 +1552,9 @@ describe('video pause safeguards', () => {
 
     expect(screen.queryByTestId('paused-badge')).toBeNull();
     expect(screen.getByTestId('finished-badge')).toBeOnTheScreen();
-    expect(recorder.resumeRecording.mock.calls.length).toBe(recorder.pauseRecording.mock.calls.length);
+    expect(recorder.resumeRecording.mock.calls.length).toBe(
+      recorder.pauseRecording.mock.calls.length,
+    );
   });
 });
 
@@ -1611,7 +1651,7 @@ describe('flipping the camera while recording', () => {
     await renderMainScreen();
     await fireEvent.press(screen.getByTestId('flip-camera-button'));
     expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
-    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }]);
+    expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }, { binned: true }]);
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
 
     await pressRecordAndWaitForCountdownEnd();
@@ -2057,5 +2097,105 @@ describe('latest recording shortcut', () => {
     await renderMainScreen();
     await fireEvent(screen.getByTestId('last-recording-thumbnail'), 'error');
     expect(screen.getByTestId('last-recording-icon')).toBeOnTheScreen();
+  });
+});
+
+describe('camera exposure', () => {
+  it('does not touch exposure before the camera has started', async () => {
+    mockSetExposureBias.mockClear();
+    await renderMainScreen();
+    expect(mockSetExposureBias).not.toHaveBeenCalled();
+    expect(mockCameraProps!.enableLowLightBoost).toBeUndefined();
+  });
+
+  it('meters exposure on the face guide once the camera starts', async () => {
+    await renderMainScreen();
+    mockFocusTo.mockClear();
+    await fireEvent(screen.getByTestId('camera-stage'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 400, height: 800 } },
+    });
+    await act(async () => {
+      (mockCameraProps!.onStarted as () => void)();
+    });
+    expect(mockFocusTo).toHaveBeenCalledWith(
+      { x: 200, y: 800 * 0.47 },
+      expect.objectContaining({
+        // The front camera here has no focus metering, so only AE + AWB.
+        modes: ['AE', 'AWB'],
+        adaptiveness: 'continuous',
+        responsiveness: 'steady',
+        autoResetAfter: null,
+      }),
+    );
+  });
+
+  it('brightens from Settings, limited to the device range, and remembers it', async () => {
+    await renderMainScreen();
+    mockSetExposureBias.mockClear();
+    await act(async () => {
+      (mockCameraProps!.onStarted as () => void)();
+    });
+    // Applied once the camera is running, starting at 0.
+    expect(mockSetExposureBias).toHaveBeenLastCalledWith(0);
+
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('brightness-value')).toHaveTextContent('0');
+    await fireEvent.press(screen.getByTestId('brightness-increase'));
+    await act(async () => {});
+    expect(screen.getByTestId('brightness-value')).toHaveTextContent('+0.5');
+    expect(mockSetExposureBias).toHaveBeenLastCalledWith(0.5);
+
+    for (let i = 0; i < 4; i += 1) {
+      await fireEvent.press(screen.getByTestId('brightness-increase'));
+    }
+    await act(async () => {});
+    expect(screen.getByTestId('brightness-value')).toHaveTextContent('+2');
+    expect(screen.getByTestId('brightness-increase')).toBeDisabled();
+    // The device tops out at +1.5 EV.
+    expect(mockSetExposureBias).toHaveBeenLastCalledWith(1.5);
+    expect(lastStored().brightness).toBe(2);
+  });
+});
+
+describe('camera zoom', () => {
+  it('frames at 1.3x like the phone camera once the camera starts', async () => {
+    mockSetZoom.mockClear();
+    await renderMainScreen();
+    expect(mockSetZoom).not.toHaveBeenCalled();
+    await act(async () => {
+      (mockCameraProps!.onStarted as () => void)();
+    });
+    expect(mockSetZoom).toHaveBeenLastCalledWith(1.3);
+  });
+
+  it('changes from Settings, limited to the device range, and remembers it', async () => {
+    await renderMainScreen();
+    await act(async () => {
+      (mockCameraProps!.onStarted as () => void)();
+    });
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('zoom-value')).toHaveTextContent('1.3×');
+
+    await fireEvent.press(screen.getByTestId('zoom-decrease'));
+    await act(async () => {});
+    expect(screen.getByTestId('zoom-value')).toHaveTextContent('1.2×');
+    expect(mockSetZoom).toHaveBeenLastCalledWith(1.2);
+
+    for (let i = 0; i < 9; i += 1) {
+      await fireEvent.press(screen.getByTestId('zoom-increase'));
+    }
+    await act(async () => {});
+    expect(screen.getByTestId('zoom-value')).toHaveTextContent('2.0×');
+    expect(screen.getByTestId('zoom-increase')).toBeDisabled();
+    // This test device tops out at 1.8x.
+    expect(mockSetZoom).toHaveBeenLastCalledWith(1.8);
+    expect(lastStored().zoom).toBe(2);
+  });
+
+  it('turns off the low-noise mode for 4K', async () => {
+    await seedSettings({ qualityId: '4k30' });
+    mockUseCameraDevice.mockImplementation(() => backDevice);
+    await renderMainScreen();
+    expect(mockCameraProps!.constraints).toEqual([]);
   });
 });

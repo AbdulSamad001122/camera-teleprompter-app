@@ -5,7 +5,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { isRecordingLocked, type RecordingStatus } from '../engine/recordingMachine';
 import { FONT_SIZE_MAX, FONT_SIZE_MIN, WPM_MAX, WPM_MIN, WPM_STEP } from '../engine/scrollEngine';
 import type { HoldMode } from '../services/settingsStorage';
-import { colors, radii, shadows } from '../theme';
+import { colors, radii } from '../theme';
 import { LastRecordingButton } from './LastRecordingButton';
 import { RecordButton } from './RecordButton';
 import { StepButton } from './StepButton';
@@ -166,8 +166,6 @@ export function ControlBar({
   return (
     <View style={styles.wrapper} pointerEvents="box-none">
       <View style={styles.panel} pointerEvents="box-none">
-        <View style={[styles.panelBackground, shadows.floating]} pointerEvents="none" />
-
         {showMicNotice ? (
           <Pressable
             onPress={onEnableMic}
@@ -269,8 +267,6 @@ export function ControlBar({
           </View>
         </View>
 
-        <View style={styles.divider} pointerEvents="none" />
-
         {/* -------------------------------------------------- capture row */}
         <View style={styles.captureRow} pointerEvents="box-none">
           <View style={styles.captureSide} pointerEvents="box-none">
@@ -320,18 +316,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingBottom: 4,
   },
+  // No panel background: the controls float straight on the camera image,
+  // each with its own soft see-through fill, for a clean minimal look.
   panel: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 10,
-    borderRadius: radii.xl,
-  },
-  panelBackground: {
-    ...StyleSheet.absoluteFill,
-    borderRadius: radii.xl,
-    backgroundColor: 'rgba(10, 11, 17, 0.86)',
-    borderWidth: 1,
-    borderColor: colors.border,
+    paddingHorizontal: 10,
+    paddingTop: 8,
+    paddingBottom: 8,
   },
   micNotice: {
     flexDirection: 'row',
@@ -356,6 +346,7 @@ const styles = StyleSheet.create({
   },
   // Tools row ---------------------------------------------------------------
   toolsRow: {
+    marginBottom: 18,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -370,21 +361,25 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.glass,
   },
   speedInfo: {
     width: 82,
     alignItems: 'center',
   },
   eyebrow: {
-    color: colors.textMuted,
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+    color: colors.textSecondary,
     fontSize: 9.5,
     fontWeight: '700',
     letterSpacing: 1.3,
   },
   speedValue: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.text,
     fontSize: 17,
     fontWeight: '800',
@@ -407,39 +402,43 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.glass,
   },
   aaLabel: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.text,
     fontSize: 17,
     fontWeight: '700',
     letterSpacing: -0.3,
   },
   stepLabel: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.text,
     fontSize: 14,
     fontWeight: '800',
     lineHeight: 17,
   },
   stepLabelLarge: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.text,
     fontSize: 17,
     fontWeight: '800',
     lineHeight: 20,
   },
   stepValue: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.textMuted,
     fontSize: 9.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
-  },
-  divider: {
-    height: StyleSheet.hairlineWidth,
-    marginTop: 12,
-    marginBottom: 10,
-    backgroundColor: colors.border,
   },
   // Capture row -------------------------------------------------------------
   captureRow: {
@@ -457,9 +456,7 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.glass,
   },
   pressed: {
     opacity: 0.75,
@@ -473,6 +470,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   hintText: {
+    textShadowColor: colors.textHalo,
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
     color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',

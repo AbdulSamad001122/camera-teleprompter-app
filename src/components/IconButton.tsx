@@ -90,7 +90,9 @@ export function PillButton({
         style,
       ]}
     >
-      {iconName ? <Ionicons name={iconName} size={14} color={colors.text} style={styles.pillIcon} /> : null}
+      {iconName ? (
+        <Ionicons name={iconName} size={14} color={colors.text} style={styles.pillIcon} />
+      ) : null}
       <Text style={styles.pillLabel}>{label}</Text>
     </Pressable>
   );
@@ -100,9 +102,7 @@ const styles = StyleSheet.create({
   iconButton: {
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.glass,
     borderRadius: radii.pill,
   },
   pillButton: {
@@ -111,9 +111,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     height: 38,
     paddingHorizontal: 12,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
+    backgroundColor: colors.glass,
     borderRadius: radii.pill,
   },
   pillIcon: {

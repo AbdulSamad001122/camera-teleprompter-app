@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
@@ -17,6 +16,7 @@ import {
   countScrollWords,
   countWords,
   estimateTextHeight,
+  letterSpacingFor,
   lineHeightFor,
   wpmToPxPerSec,
 } from '../engine/scrollEngine';
@@ -29,7 +29,7 @@ import {
   TEXT_COLOR_DEFAULT,
   type OverlayPalette,
 } from '../engine/overlayAppearance';
-import { colors, radii, shadows } from '../theme';
+import { colors, radii } from '../theme';
 
 const DEFAULT_PALETTE = overlayPalette(
   OVERLAY_COLOR_DEFAULT,
@@ -112,14 +112,6 @@ export function ScriptOverlay({
   // True while a finger is dragging the script by hand; the automatic
   // scroll waits until the finger lifts.
   const [dragging, setDragging] = useState(false);
-  const topFadeColors = useMemo(
-    () => [palette.fadeEdge, palette.fadeClear] as const,
-    [palette.fadeEdge, palette.fadeClear],
-  );
-  const bottomFadeColors = useMemo(
-    () => [palette.fadeClear, palette.fadeEdge] as const,
-    [palette.fadeEdge, palette.fadeClear],
-  );
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   // The measured text height plus the font size it was measured
   // at, so a mid-take font change can be bridged until the next layout pass.
@@ -166,9 +158,7 @@ export function ScriptOverlay({
     viewportHeight > 0 &&
     Math.abs(textHeight + paddings.top + paddings.bottom - viewportHeight) < 1;
   const effectiveTextHeight =
-    textHeight > 0 && !looksClamped
-      ? textHeight
-      : Math.max(textHeight, estimatedTextHeight);
+    textHeight > 0 && !looksClamped ? textHeight : Math.max(textHeight, estimatedTextHeight);
   const scrollableHeight = useMemo(
     () => computeScrollableHeight(hasScript ? effectiveTextHeight : 0, viewportHeight),
     [hasScript, effectiveTextHeight, viewportHeight],
@@ -345,22 +335,20 @@ export function ScriptOverlay({
       style={[
         styles.overlay,
         { height, backgroundColor: palette.background, transform: [{ translateY: topOffset }] },
-        paused && styles.overlayPaused,
-        showFinished && styles.overlayFinished,
       ]}
     >
       <View
         testID="overlay-drag-handle"
-        style={[styles.handleArea, !dragEnabled && styles.handleAreaDisabled]}
+        // Invisible strip along the top edge: drag it to move the script
+        // card. Kept as a real native view so Android delivers its touches.
+        style={styles.handleArea}
+        collapsable={false}
         pointerEvents={dragEnabled ? 'auto' : 'none'}
         accessibilityLabel="Script position"
         accessibilityHint="Drag up or down to move the script near the camera lens"
         hitSlop={{ top: 8, bottom: 4, left: 24, right: 24 }}
         {...dragHandlers}
-      >
-        <View style={styles.grabber} pointerEvents="none" />
-      </View>
-
+      ></View>
 
       <View
         testID="script-viewport"
@@ -392,7 +380,13 @@ export function ScriptOverlay({
               testID="script-text"
               style={[
                 styles.scriptText,
-                { fontSize, lineHeight, color: palette.text, textShadowColor: palette.textShadow },
+                {
+                  fontSize,
+                  lineHeight,
+                  letterSpacing: letterSpacingFor(fontSize),
+                  color: palette.text,
+                  textShadowColor: palette.textShadow,
+                },
               ]}
               onLayout={handleTextLayout}
             >
@@ -405,12 +399,11 @@ export function ScriptOverlay({
               <Ionicons name="document-text-outline" size={24} color={colors.textSecondary} />
             </View>
             <Text style={[styles.emptyTitle, { color: palette.text }]}>No script yet</Text>
-            <Text style={[styles.emptyBody, { color: palette.muted }]}>Tap Script below to paste or write your teleprompter text.</Text>
+            <Text style={[styles.emptyBody, { color: palette.muted }]}>
+              Tap Script below to paste or write your teleprompter text.
+            </Text>
           </View>
         )}
-
-        <LinearGradient pointerEvents="none" colors={topFadeColors} style={styles.topFade} />
-        <LinearGradient pointerEvents="none" colors={bottomFadeColors} style={styles.bottomFade} />
       </View>
 
       {/* After the viewport so it sits above the draggable script. */}
@@ -467,32 +460,15 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     top: 0,
-    borderRadius: radii.xl,
+    // A plain, borderless card: just the chosen colour at the chosen opacity.
+    borderRadius: radii.lg,
     backgroundColor: colors.overlay,
-    borderWidth: 1,
-    borderColor: colors.overlayBorder,
     overflow: 'hidden',
-    ...shadows.floating,
-  },
-  overlayPaused: {
-    borderColor: 'rgba(255, 178, 36, 0.65)',
-  },
-  overlayFinished: {
-    borderColor: 'rgba(61, 220, 151, 0.55)',
   },
   handleArea: {
     height: HANDLE_HEIGHT,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  handleAreaDisabled: {
-    opacity: 0.45,
-  },
-  grabber: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: 'rgba(255, 255, 255, 0.38)',
   },
   pauseButton: {
     // A 48x44 touch target in the top-right corner, fully inside the overlay
@@ -511,13 +487,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(10, 11, 17, 0.72)',
-    borderWidth: 1,
-    borderColor: colors.overlayBorder,
+    backgroundColor: colors.glass,
   },
   pauseChipPaused: {
-    backgroundColor: 'rgba(255, 178, 36, 0.2)',
-    borderColor: 'rgba(255, 178, 36, 0.65)',
+    backgroundColor: 'rgba(255, 178, 36, 0.24)',
   },
   pauseButtonPressed: {
     opacity: 0.7,
@@ -540,25 +513,10 @@ const styles = StyleSheet.create({
   scriptText: {
     color: colors.text,
     fontWeight: '600',
-    letterSpacing: 0.2,
     textAlign: 'left',
     textShadowColor: 'rgba(0, 0, 0, 0.85)',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 6,
-  },
-  topFade: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 18,
-  },
-  bottomFade: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    height: 24,
   },
   emptyState: {
     flex: 1,
@@ -603,7 +561,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: radii.pill,
-    borderWidth: 1,
   },
   badgePaused: {
     backgroundColor: 'rgba(30, 22, 8, 0.9)',

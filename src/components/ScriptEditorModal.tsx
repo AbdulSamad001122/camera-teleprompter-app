@@ -44,7 +44,14 @@ function ScriptEditorSheet({ script, wpm, onClose, onSave }: ScriptEditorModalPr
   };
 
   return (
-    <Sheet visible title="Script" onClose={onClose} heightRatio={0.84} testID="script-sheet">
+    <Sheet
+      visible
+      title="Script"
+      onClose={onClose}
+      heightRatio={0.84}
+      swipeFromBody={false}
+      testID="script-sheet"
+    >
       <View style={styles.metaRow}>
         <Text style={styles.metaText} testID="script-word-count">
           {formatWordCount(words)}

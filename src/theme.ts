@@ -26,6 +26,11 @@ export const colors = {
   successSoft: 'rgba(61, 220, 151, 0.16)',
   track: 'rgba(255, 255, 255, 0.18)',
   scrim: 'rgba(0, 0, 0, 0.58)',
+  /** Borderless see-through fill for controls floating over the camera. */
+  glass: 'rgba(0, 0, 0, 0.34)',
+  glassPressed: 'rgba(0, 0, 0, 0.5)',
+  /** Shadow that keeps white text readable over any camera image. */
+  textHalo: 'rgba(0, 0, 0, 0.75)',
 } as const;
 
 export const spacing = {

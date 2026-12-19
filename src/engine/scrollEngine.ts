@@ -103,6 +103,13 @@ export function computeScrollableHeight(textHeight: number, viewportHeight: numb
   return Math.max(0, textHeight + top + bottom - viewportHeight);
 }
 
+/** Extra space between letters, as a share of the font size, so large script text reads easily. */
+export const LETTER_SPACING_RATIO = 0.05;
+
+export function letterSpacingFor(fontSize: number): number {
+  return Math.round(fontSize * LETTER_SPACING_RATIO * 10) / 10;
+}
+
 /**
  * Approximate rendered height of the script, used only when native layout
  * measurement has not reported a height yet (for example if a layout event is
@@ -112,7 +119,10 @@ export function computeScrollableHeight(textHeight: number, viewportHeight: numb
 export function estimateTextHeight(script: string, fontSize: number, contentWidth: number): number {
   const trimmed = script.trim();
   if (trimmed.length === 0 || fontSize <= 0 || contentWidth <= 0) return 0;
-  const charsPerLine = Math.max(1, Math.floor(contentWidth / (fontSize * 0.5)));
+  const charsPerLine = Math.max(
+    1,
+    Math.floor(contentWidth / (fontSize * (0.5 + LETTER_SPACING_RATIO))),
+  );
   let lines = 0;
   for (const paragraph of trimmed.split(/\r?\n/)) {
     const length = paragraph.trim().length;
@@ -164,11 +174,7 @@ export function computeScrollMetrics(
  * wall clock rather than accumulated per tick, so a dropped or late tick can
  * never make the scroll drift or stall.
  */
-export function offsetAfter(
-  elapsedMs: number,
-  pxPerSec: number,
-  maxOffset: number,
-): number {
+export function offsetAfter(elapsedMs: number, pxPerSec: number, maxOffset: number): number {
   const safeMax = Math.max(0, maxOffset);
   if (pxPerSec <= 0 || elapsedMs <= 0 || safeMax <= 0) return 0;
   return clamp((pxPerSec * elapsedMs) / 1000, 0, safeMax);

@@ -1,3 +1,5 @@
+import { BRIGHTNESS_DEFAULT, clampBrightness } from '../engine/cameraExposure';
+import { ZOOM_DEFAULT, clampZoom } from '../engine/cameraZoom';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
@@ -14,11 +16,7 @@ import {
   OVERLAY_OPACITY_DEFAULT,
   TEXT_COLOR_DEFAULT,
 } from '../engine/overlayAppearance';
-import {
-  DEFAULT_QUALITY_ID,
-  isQualityId,
-  type QualityId,
-} from '../engine/quality';
+import { DEFAULT_QUALITY_ID, isQualityId, type QualityId } from '../engine/quality';
 
 export const SETTINGS_STORAGE_KEY = 'teleprompter.settings.v1';
 export const DEFAULT_OVERLAY_POSITION = 0.1;
@@ -57,6 +55,10 @@ export interface AppSettings {
   textColor: string;
   /** Show a centre line and face outline to help keep the face centred. */
   showCenterGuide: boolean;
+  /** Camera brightness in exposure stops (EV), −2 … +2. */
+  brightness: number;
+  /** Framing zoom, 1.0× … 2.0×. */
+  zoom: number;
   /** Gallery id of the most recent saved take, for the thumbnail button. */
   lastRecordingId: string | null;
 }
@@ -73,6 +75,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   overlayOpacity: OVERLAY_OPACITY_DEFAULT,
   textColor: TEXT_COLOR_DEFAULT,
   showCenterGuide: true,
+  brightness: BRIGHTNESS_DEFAULT,
+  zoom: ZOOM_DEFAULT,
   lastRecordingId: null,
 };
 
@@ -121,6 +125,16 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       ? record.showCenterGuide
       : DEFAULT_SETTINGS.showCenterGuide;
 
+  const brightness =
+    typeof record.brightness === 'number' && Number.isFinite(record.brightness)
+      ? clampBrightness(record.brightness)
+      : DEFAULT_SETTINGS.brightness;
+
+  const zoom =
+    typeof record.zoom === 'number' && Number.isFinite(record.zoom)
+      ? clampZoom(record.zoom)
+      : DEFAULT_SETTINGS.zoom;
+
   const lastRecordingId =
     typeof record.lastRecordingId === 'string' && record.lastRecordingId.length > 0
       ? record.lastRecordingId
@@ -138,6 +152,8 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     overlayOpacity,
     textColor,
     showCenterGuide,
+    brightness,
+    zoom,
     lastRecordingId,
   };
 }

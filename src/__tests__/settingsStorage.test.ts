@@ -25,6 +25,8 @@ describe('sanitizeSettings', () => {
       overlayOpacity: 0.4,
       textColor: '#FFE066',
       showCenterGuide: false,
+      brightness: 1.5,
+      zoom: 1.6,
       lastRecordingId: 'content://media/external/video/media/7',
     };
     expect(sanitizeSettings(input)).toEqual(input);
@@ -57,6 +59,22 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
     expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
     expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();
+  });
+
+  it('defaults brightness to 0 and clamps / snaps saved values', () => {
+    expect(DEFAULT_SETTINGS.brightness).toBe(0);
+    expect(sanitizeSettings({ brightness: 'bright' }).brightness).toBe(0);
+    expect(sanitizeSettings({ brightness: 9 }).brightness).toBe(2);
+    expect(sanitizeSettings({ brightness: -9 }).brightness).toBe(-2);
+    expect(sanitizeSettings({ brightness: 0.74 }).brightness).toBe(0.5);
+  });
+
+  it('defaults zoom to 1.3x and clamps / snaps saved values', () => {
+    expect(DEFAULT_SETTINGS.zoom).toBe(1.3);
+    expect(sanitizeSettings({ zoom: 'wide' }).zoom).toBe(1.3);
+    expect(sanitizeSettings({ zoom: 5 }).zoom).toBe(2);
+    expect(sanitizeSettings({ zoom: 0.2 }).zoom).toBe(1);
+    expect(sanitizeSettings({ zoom: 1.34 }).zoom).toBe(1.3);
   });
 
   it('defaults to hold-to-pause with the video pausing along with the script', () => {

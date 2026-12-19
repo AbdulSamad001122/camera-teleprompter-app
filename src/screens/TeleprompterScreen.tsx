@@ -9,6 +9,8 @@ import {
   useMicrophonePermission,
 } from 'react-native-vision-camera';
 
+import { clampBrightness } from '../engine/cameraExposure';
+import { clampZoom } from '../engine/cameraZoom';
 import { CameraStage } from '../components/CameraStage';
 import { ControlBar } from '../components/ControlBar';
 import { CountdownOverlay } from '../components/CountdownOverlay';
@@ -57,7 +59,9 @@ type CameraFacing = 'front' | 'back';
  * overlay UI on top of the full-screen camera preview.
  */
 export function TeleprompterScreen() {
-  useKeepAwake();
+  // The cleanup runs as the app closes, when Android may already have no activity;
+  // without this the release call rejects with "current activity is no longer available".
+  useKeepAwake(undefined, { suppressDeactivateWarnings: true });
   const insets = useSafeAreaInsets();
   const appIsActive = useAppIsActive();
 
@@ -215,9 +219,9 @@ export function TeleprompterScreen() {
 
   const { status, countdown, startedAt, start, stop, cancel, setVideoPaused, videoPaused } =
     useVideoRecording(videoOutput, {
-    onSaved: handleSaved,
-    onError: handleRecordingError,
-  });
+      onSaved: handleSaved,
+      onError: handleRecordingError,
+    });
   const isRecording = status === 'recording';
   const locked = isRecordingLocked(status);
   const canFlipNow = canFlip && (!locked || (isRecording && otherSupportsPreset));
@@ -383,6 +387,20 @@ export function TeleprompterScreen() {
     },
     [updateSettings, saveSettingsNow],
   );
+  const handleBrightnessStep = useCallback(
+    (delta: number) =>
+      updateSettings((current) => ({
+        brightness: clampBrightness(current.brightness + delta),
+      })),
+    [updateSettings],
+  );
+  const handleZoomStep = useCallback(
+    (delta: number) =>
+      updateSettings((current) => ({
+        zoom: clampZoom(current.zoom + delta),
+      })),
+    [updateSettings],
+  );
   const handleOverlayOpacityStep = useCallback(
     (delta: number) =>
       updateSettings((current) => ({
@@ -476,6 +494,9 @@ export function TeleprompterScreen() {
         fps={preset.fps}
         mirrored={isMirrored}
         isActive={appIsActive}
+        brightness={settings.brightness}
+        zoom={settings.zoom}
+        lowNoise={preset.id !== '4k30'}
         onError={handleCameraError}
       />
 
@@ -589,6 +610,10 @@ export function TeleprompterScreen() {
         onAppearanceCommit={handleSettingsCommit}
         showCenterGuide={settings.showCenterGuide}
         onCenterGuideChange={handleCenterGuideChange}
+        brightness={settings.brightness}
+        onBrightnessStep={handleBrightnessStep}
+        zoom={settings.zoom}
+        onZoomStep={handleZoomStep}
         onClose={closeSettingsSheet}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />

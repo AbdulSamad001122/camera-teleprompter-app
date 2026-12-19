@@ -1,4 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
+import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import {
@@ -12,6 +13,14 @@ import {
   type ColorSwatch,
 } from '../engine/overlayAppearance';
 import type { HoldMode } from '../services/settingsStorage';
+import {
+  BRIGHTNESS_DEFAULT,
+  BRIGHTNESS_MAX,
+  BRIGHTNESS_MIN,
+  BRIGHTNESS_STEP,
+  formatBrightness,
+} from '../engine/cameraExposure';
+import { ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, formatZoom } from '../engine/cameraZoom';
 import { colors, radii, spacing } from '../theme';
 import { Sheet } from './Sheet';
 import { StepButton } from './StepButton';
@@ -36,6 +45,14 @@ export interface SettingsSheetProps {
   /** Centre line and face outline over the camera view. */
   showCenterGuide: boolean;
   onCenterGuideChange: (value: boolean) => void;
+  /** Camera brightness in exposure stops (EV). */
+  brightness?: number;
+  /** Change the brightness by a step (−/+ buttons). */
+  onBrightnessStep?: (delta: number) => void;
+  /** Framing zoom (1.0× – 2.0×). */
+  zoom?: number;
+  /** Change the zoom by a step (−/+ buttons). */
+  onZoomStep?: (delta: number) => void;
   onClose: () => void;
 }
 
@@ -83,32 +100,194 @@ function SwatchRow({ swatches, selected, onSelect, testIDPrefix, label }: Swatch
   );
 }
 
+// ---------------------------------------------------------------- building blocks
+
+type IconName = keyof typeof Ionicons.glyphMap;
+
+function SectionHeader({ title }: { title: string }) {
+  return (
+    <Text style={styles.sectionHeader} accessibilityRole="header">
+      {title}
+    </Text>
+  );
+}
+
+/** A rounded group of related settings, separated by thin dividers. */
+function Card({ children }: { children: ReactNode }) {
+  return <View style={styles.card}>{children}</View>;
+}
+
+function Divider() {
+  return <View style={styles.divider} />;
+}
+
+/** Small tinted square holding a setting's icon. */
+function RowIcon({ name }: { name: IconName }) {
+  return (
+    <View style={styles.rowIcon}>
+      <Ionicons name={name} size={18} color={colors.text} />
+    </View>
+  );
+}
+
+interface RowLabelProps {
+  title: string;
+  subtitle?: string;
+}
+
+function RowLabel({ title, subtitle }: RowLabelProps) {
+  return (
+    <View style={styles.rowLabel}>
+      <Text style={styles.rowTitle}>{title}</Text>
+      {subtitle ? <Text style={styles.rowSubtitle}>{subtitle}</Text> : null}
+    </View>
+  );
+}
+
+interface StepperRowProps {
+  icon: IconName;
+  title: string;
+  subtitle?: string;
+  value: string;
+  valueTestID: string;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  decreaseDisabled: boolean;
+  increaseDisabled: boolean;
+  decreaseLabel: string;
+  increaseLabel: string;
+  testIDPrefix: string;
+  onCommit?: () => void;
+}
+
+/** A setting with a value changed by − / + (hold to repeat). */
+function StepperRow({
+  icon,
+  title,
+  subtitle,
+  value,
+  valueTestID,
+  onDecrease,
+  onIncrease,
+  decreaseDisabled,
+  increaseDisabled,
+  decreaseLabel,
+  increaseLabel,
+  testIDPrefix,
+  onCommit,
+}: StepperRowProps) {
+  return (
+    <View style={styles.row}>
+      <RowIcon name={icon} />
+      <RowLabel title={title} subtitle={subtitle} />
+      <View style={styles.stepper}>
+        <StepButton
+          onStep={onDecrease}
+          onCommit={onCommit}
+          disabled={decreaseDisabled}
+          accessibilityLabel={decreaseLabel}
+          testID={`${testIDPrefix}-decrease`}
+          style={styles.stepButton}
+          pressedStyle={styles.pressed}
+          disabledStyle={styles.disabled}
+        >
+          <Ionicons name="remove" size={18} color={colors.text} />
+        </StepButton>
+        <Text style={styles.stepValue} testID={valueTestID} numberOfLines={1}>
+          {value}
+        </Text>
+        <StepButton
+          onStep={onIncrease}
+          onCommit={onCommit}
+          disabled={increaseDisabled}
+          accessibilityLabel={increaseLabel}
+          testID={`${testIDPrefix}-increase`}
+          style={styles.stepButton}
+          pressedStyle={styles.pressed}
+          disabledStyle={styles.disabled}
+        >
+          <Ionicons name="add" size={18} color={colors.text} />
+        </StepButton>
+      </View>
+    </View>
+  );
+}
+
+interface SwitchRowProps {
+  icon: IconName;
+  title: string;
+  subtitle?: string;
+  value: boolean;
+  onChange: (value: boolean) => void;
+  disabled?: boolean;
+  testIDPrefix: string;
+  accessibilityLabel: string;
+}
+
+/**
+ * An on/off setting. The whole row is the tap target; the Switch is the one
+ * control screen readers see, so the setting is announced once.
+ */
+function SwitchRow({
+  icon,
+  title,
+  subtitle,
+  value,
+  onChange,
+  disabled = false,
+  testIDPrefix,
+  accessibilityLabel,
+}: SwitchRowProps) {
+  return (
+    <Pressable
+      testID={`${testIDPrefix}-row`}
+      onPress={() => onChange(!value)}
+      disabled={disabled}
+      accessible={false}
+      style={({ pressed }) => [styles.row, disabled && styles.disabled, pressed && styles.pressed]}
+    >
+      <RowIcon name={icon} />
+      <RowLabel title={title} subtitle={subtitle} />
+      <Switch
+        testID={`${testIDPrefix}-switch`}
+        value={value}
+        disabled={disabled}
+        onValueChange={onChange}
+        accessibilityLabel={accessibilityLabel}
+        trackColor={{ false: 'rgba(255, 255, 255, 0.18)', true: colors.accent }}
+        thumbColor={colors.text}
+      />
+    </Pressable>
+  );
+}
+
+// ---------------------------------------------------------------- hold modes
+
 interface HoldOption {
   mode: HoldMode;
   title: string;
   description: string;
-  icon: keyof typeof Ionicons.glyphMap;
 }
 
 const HOLD_OPTIONS: readonly HoldOption[] = [
   {
     mode: 'holdToPause',
     title: 'Hold to pause',
-    description: 'The script scrolls on its own. Press and hold to stop it, release to continue.',
-    icon: 'hand-left-outline',
+    description: 'The script scrolls by itself. Touch and hold the screen to stop it.',
   },
   {
     mode: 'holdToScroll',
     title: 'Hold to scroll',
-    description: 'The script only moves while you hold the screen. Release to stop it.',
-    icon: 'finger-print-outline',
+    description: 'The script only moves while you hold the screen.',
   },
 ];
 
 /**
- * App settings: what the hold gesture does, whether stopping the script also
- * pauses the video, and the overlay's colours. Choices are saved straight
- * away and kept until the user changes them.
+ * App settings, in three plain groups:
+ * - Script look: how the text box looks (with a live preview).
+ * - Camera: brightness, zoom and the face guide.
+ * - Pausing: what holding the screen does, and whether the video pauses too.
+ * Everything is saved straight away and kept until changed.
  */
 export function SettingsSheet({
   visible,
@@ -126,17 +305,23 @@ export function SettingsSheet({
   onAppearanceCommit,
   showCenterGuide,
   onCenterGuideChange,
+  brightness = BRIGHTNESS_DEFAULT,
+  onBrightnessStep,
+  zoom = ZOOM_DEFAULT,
+  onZoomStep,
   onClose,
 }: SettingsSheetProps) {
   const pauseOn = videoPauseSupported && pauseVideoWithScript;
   const palette = overlayPalette(overlayColor, overlayOpacity, textColor);
   const opacityPercent = Math.round(overlayOpacity * 100);
+
   return (
     <Sheet
       visible={visible}
       title="Settings"
       onClose={onClose}
       heightRatio={0.86}
+      swipeFromBody={false}
       testID="settings-sheet"
     >
       <ScrollView
@@ -145,296 +330,299 @@ export function SettingsSheet({
         showsVerticalScrollIndicator={false}
         testID="settings-scroll"
       >
-        <Text style={styles.sectionTitle}>Holding the screen</Text>
-        <View accessibilityRole="radiogroup">
-          {HOLD_OPTIONS.map((option, index) => {
-            const selected = option.mode === holdMode;
-            return (
-              <Pressable
-                key={option.mode}
-                testID={`hold-mode-${option.mode}`}
-                onPress={() => onHoldModeChange(option.mode)}
-                accessibilityRole="radio"
-                accessibilityLabel={`${option.title}. ${option.description}`}
-                accessibilityState={{ selected, checked: selected }}
-                style={({ pressed }) => [
-                  styles.option,
-                  index > 0 && styles.optionSpaced,
-                  selected && styles.optionSelected,
-                  pressed && styles.pressed,
+        {/* ------------------------------------------------ Script look */}
+        <SectionHeader title="Script look" />
+        <Card>
+          <View style={styles.previewFrame}>
+            <View
+              testID="appearance-preview"
+              style={[styles.preview, { backgroundColor: palette.background }]}
+            >
+              <Text
+                style={[
+                  styles.previewText,
+                  { color: palette.text, textShadowColor: palette.textShadow },
                 ]}
               >
-                <Ionicons
-                  name={option.icon}
-                  size={22}
-                  color={selected ? colors.text : colors.textSecondary}
-                  style={styles.optionIcon}
-                />
-                <View style={styles.optionText}>
-                  <Text style={styles.optionTitle}>{option.title}</Text>
-                  <Text style={styles.optionDescription}>{option.description}</Text>
-                </View>
-                <Ionicons
-                  name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-                  size={24}
-                  color={selected ? colors.accent : colors.textMuted}
-                />
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <Text style={[styles.sectionTitle, styles.sectionSpaced]}>When the script stops</Text>
-        {/* The row is a big tap target; the Switch is the one control screen
-          readers see, so the setting is announced once. */}
-        <Pressable
-          testID="pause-video-row"
-          onPress={() => onPauseVideoChange(!pauseVideoWithScript)}
-          disabled={!videoPauseSupported}
-          accessible={false}
-          style={({ pressed }) => [
-            styles.option,
-            !videoPauseSupported && styles.optionDisabled,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons
-            name="videocam-outline"
-            size={22}
-            color={pauseOn ? colors.text : colors.textSecondary}
-            style={styles.optionIcon}
-          />
-          <View style={styles.optionText}>
-            <Text style={styles.optionTitle}>Pause the video too</Text>
-            <Text style={styles.optionDescription}>
-              {!videoPauseSupported
-                ? 'Needs iOS 18 or later. On this phone the video keeps recording while the script is stopped.'
-                : pauseVideoWithScript
-                  ? 'On: the video pauses with the script and continues in the same file when it resumes.'
-                  : 'Off: only the script stops; the video keeps recording.'}
-            </Text>
+                This is how your script will look.
+              </Text>
+            </View>
           </View>
-          <Switch
-            testID="pause-video-switch"
-            value={pauseOn}
-            disabled={!videoPauseSupported}
-            onValueChange={onPauseVideoChange}
-            accessibilityLabel="Pause the video too when the script stops"
-            trackColor={{
-              false: 'rgba(255, 255, 255, 0.18)',
-              true: colors.accent,
-            }}
-            thumbColor={colors.text}
-          />
-        </Pressable>
 
-        <Text style={[styles.sectionTitle, styles.sectionSpaced]}>Framing</Text>
-        {/* As above: the row is the tap target, the Switch is what screen readers see. */}
-        <Pressable
-          testID="center-guide-row"
-          onPress={() => onCenterGuideChange(!showCenterGuide)}
-          accessible={false}
-          style={({ pressed }) => [styles.option, pressed && styles.pressed]}
-        >
-          <Ionicons
-            name="scan-outline"
-            size={22}
-            color={showCenterGuide ? colors.text : colors.textSecondary}
-            style={styles.optionIcon}
-          />
-          <View style={styles.optionText}>
-            <Text style={styles.optionTitle}>Face centre guide</Text>
-            <Text style={styles.optionDescription}>
-              {showCenterGuide
-                ? 'On: a centre line and face outline help you keep your face in the middle. They are never recorded.'
-                : 'Off: no guide on the camera view.'}
-            </Text>
+          <View style={styles.block}>
+            <Text style={styles.blockTitle}>Overlay colour</Text>
+            <SwatchRow
+              swatches={OVERLAY_COLOR_SWATCHES}
+              selected={overlayColor}
+              onSelect={onOverlayColorChange}
+              testIDPrefix="overlay-color"
+              label="Overlay colour"
+            />
           </View>
-          <Switch
-            testID="center-guide-switch"
+          <Divider />
+          <StepperRow
+            icon="contrast-outline"
+            title="Overlay opacity"
+            value={`${opacityPercent}%`}
+            valueTestID="overlay-opacity-value"
+            onDecrease={() => onOverlayOpacityStep(-OVERLAY_OPACITY_STEP)}
+            onIncrease={() => onOverlayOpacityStep(OVERLAY_OPACITY_STEP)}
+            decreaseDisabled={overlayOpacity <= OVERLAY_OPACITY_MIN}
+            increaseDisabled={overlayOpacity >= OVERLAY_OPACITY_MAX}
+            decreaseLabel={`Less opaque, currently ${opacityPercent} percent`}
+            increaseLabel={`More opaque, currently ${opacityPercent} percent`}
+            testIDPrefix="overlay-opacity"
+            onCommit={onAppearanceCommit}
+          />
+          <Divider />
+          <View style={styles.block}>
+            <Text style={styles.blockTitle}>Text colour</Text>
+            <SwatchRow
+              swatches={TEXT_COLOR_SWATCHES}
+              selected={textColor}
+              onSelect={onTextColorChange}
+              testIDPrefix="text-color"
+              label="Text colour"
+            />
+          </View>
+        </Card>
+
+        {/* ----------------------------------------------------- Camera */}
+        <SectionHeader title="Camera" />
+        <Card>
+          <StepperRow
+            icon="sunny-outline"
+            title="Brightness"
+            value={formatBrightness(brightness)}
+            valueTestID="brightness-value"
+            onDecrease={() => onBrightnessStep?.(-BRIGHTNESS_STEP)}
+            onIncrease={() => onBrightnessStep?.(BRIGHTNESS_STEP)}
+            decreaseDisabled={!onBrightnessStep || brightness <= BRIGHTNESS_MIN}
+            increaseDisabled={!onBrightnessStep || brightness >= BRIGHTNESS_MAX}
+            decreaseLabel={`Darker, currently ${formatBrightness(brightness)}`}
+            increaseLabel={`Brighter, currently ${formatBrightness(brightness)}`}
+            testIDPrefix="brightness"
+            onCommit={onAppearanceCommit}
+          />
+          <Divider />
+          <StepperRow
+            icon="scan-circle-outline"
+            title="Zoom"
+            value={formatZoom(zoom)}
+            valueTestID="zoom-value"
+            onDecrease={() => onZoomStep?.(-ZOOM_STEP)}
+            onIncrease={() => onZoomStep?.(ZOOM_STEP)}
+            decreaseDisabled={!onZoomStep || zoom <= ZOOM_MIN}
+            increaseDisabled={!onZoomStep || zoom >= ZOOM_MAX}
+            decreaseLabel={`Zoom out, currently ${formatZoom(zoom)}`}
+            increaseLabel={`Zoom in, currently ${formatZoom(zoom)}`}
+            testIDPrefix="zoom"
+            onCommit={onAppearanceCommit}
+          />
+          <Divider />
+          <SwitchRow
+            icon="person-circle-outline"
+            title="Face guide"
             value={showCenterGuide}
-            onValueChange={onCenterGuideChange}
+            onChange={onCenterGuideChange}
+            testIDPrefix="center-guide"
             accessibilityLabel="Face centre guide"
-            trackColor={{ false: 'rgba(255, 255, 255, 0.18)', true: colors.accent }}
-            thumbColor={colors.text}
           />
-        </Pressable>
+        </Card>
 
-        <Text style={[styles.sectionTitle, styles.sectionSpaced]}>Script appearance</Text>
-        <View style={styles.previewFrame}>
-          <View
-            testID="appearance-preview"
-            style={[styles.preview, { backgroundColor: palette.background }]}
-          >
-            <Text
-              style={[
-                styles.previewText,
-                { color: palette.text, textShadowColor: palette.textShadow },
-              ]}
-            >
-              This is how your script will look.
-            </Text>
+        {/* ---------------------------------------------------- Pausing */}
+        <SectionHeader title="Pausing" />
+        <Card>
+          <View style={styles.block}>
+            <Text style={styles.blockTitle}>When you hold the screen</Text>
+            <View style={styles.segmented} accessibilityRole="radiogroup">
+              {HOLD_OPTIONS.map((option) => {
+                const selected = option.mode === holdMode;
+                return (
+                  <Pressable
+                    key={option.mode}
+                    testID={`hold-mode-${option.mode}`}
+                    onPress={() => onHoldModeChange(option.mode)}
+                    accessibilityRole="radio"
+                    accessibilityLabel={`${option.title}. ${option.description}`}
+                    accessibilityState={{ selected, checked: selected }}
+                    style={({ pressed }) => [
+                      styles.segment,
+                      selected && styles.segmentSelected,
+                      pressed && !selected && styles.pressed,
+                    ]}
+                  >
+                    <Text style={[styles.segmentText, selected && styles.segmentTextSelected]}>
+                      {option.title}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </View>
-        </View>
+          <Divider />
+          <SwitchRow
+            icon="videocam-outline"
+            title="Pause video too"
+            subtitle={
+              videoPauseSupported ? undefined : 'Needs iOS 18 or later. The video keeps recording.'
+            }
+            value={pauseOn}
+            onChange={onPauseVideoChange}
+            disabled={!videoPauseSupported}
+            testIDPrefix="pause-video"
+            accessibilityLabel="Pause the video too when the script stops"
+          />
+        </Card>
 
-        <Text style={styles.fieldLabel}>Background colour</Text>
-        <SwatchRow
-          swatches={OVERLAY_COLOR_SWATCHES}
-          selected={overlayColor}
-          onSelect={onOverlayColorChange}
-          testIDPrefix="overlay-color"
-          label="Background colour"
-        />
-
-        <View style={styles.opacityRow}>
-          <View style={styles.optionText}>
-            <Text style={styles.fieldLabelInline}>Background opacity</Text>
-            <Text style={styles.opacityValue} testID="overlay-opacity-value">
-              {opacityPercent}%
-            </Text>
-          </View>
-          <StepButton
-            onStep={() => onOverlayOpacityStep(-OVERLAY_OPACITY_STEP)}
-            onCommit={onAppearanceCommit}
-            disabled={overlayOpacity <= OVERLAY_OPACITY_MIN}
-            accessibilityLabel={`Less opaque, currently ${opacityPercent} percent`}
-            testID="overlay-opacity-decrease"
-            style={styles.stepButton}
-            pressedStyle={styles.pressed}
-            disabledStyle={styles.optionDisabled}
-          >
-            <Ionicons name="remove" size={20} color={colors.text} />
-          </StepButton>
-          <StepButton
-            onStep={() => onOverlayOpacityStep(OVERLAY_OPACITY_STEP)}
-            onCommit={onAppearanceCommit}
-            disabled={overlayOpacity >= OVERLAY_OPACITY_MAX}
-            accessibilityLabel={`More opaque, currently ${opacityPercent} percent`}
-            testID="overlay-opacity-increase"
-            style={[styles.stepButton, styles.stepButtonGap]}
-            pressedStyle={styles.pressed}
-            disabledStyle={styles.optionDisabled}
-          >
-            <Ionicons name="add" size={20} color={colors.text} />
-          </StepButton>
-        </View>
-
-        <Text style={styles.fieldLabel}>Text colour</Text>
-        <SwatchRow
-          swatches={TEXT_COLOR_SWATCHES}
-          selected={textColor}
-          onSelect={onTextColorChange}
-          testIDPrefix="text-color"
-          label="Text colour"
-        />
-
-        <Text style={styles.note}>
-          Settings are saved automatically and kept until you change them.
-        </Text>
+        <Text style={styles.footnote}>Changes are saved automatically.</Text>
       </ScrollView>
     </Sheet>
   );
 }
 
 const styles = StyleSheet.create({
-  sectionTitle: {
-    color: colors.textMuted,
-    fontSize: 11.5,
-    fontWeight: '700',
-    letterSpacing: 1.2,
-    textTransform: 'uppercase',
-    marginBottom: spacing.sm,
-  },
-  sectionSpaced: {
-    marginTop: spacing.xl,
-  },
-  option: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 14,
-    paddingLeft: spacing.md,
-    paddingRight: spacing.md,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-  },
-  optionDisabled: {
-    opacity: 0.55,
-  },
-  optionSpaced: {
-    marginTop: spacing.sm,
-  },
-  optionSelected: {
-    borderColor: 'rgba(255, 74, 94, 0.65)',
-    backgroundColor: colors.accentSoft,
-  },
-  pressed: {
-    opacity: 0.8,
-  },
-  optionIcon: {
-    marginRight: spacing.md,
-  },
-  optionText: {
-    flex: 1,
-    marginRight: spacing.md,
-  },
-  optionTitle: {
-    color: colors.text,
-    fontSize: 15.5,
-    fontWeight: '800',
-  },
-  optionDescription: {
-    marginTop: 3,
-    color: colors.textSecondary,
-    fontSize: 13,
-    fontWeight: '500',
-    lineHeight: 18,
-  },
   scroll: {
     flex: 1,
   },
   scrollContent: {
     paddingBottom: spacing.lg,
   },
-  previewFrame: {
+  sectionHeader: {
+    marginTop: spacing.lg,
+    marginBottom: spacing.sm,
+    marginLeft: 4,
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+  },
+  card: {
     borderRadius: radii.lg,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
     overflow: 'hidden',
-    // A checker-ish backdrop so the opacity is visible in the preview.
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    marginLeft: 58,
+    backgroundColor: colors.borderStrong,
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 62,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  rowIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    marginRight: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.09)',
+  },
+  rowLabel: {
+    flex: 1,
+    marginRight: 10,
+  },
+  rowTitle: {
+    color: colors.text,
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  rowSubtitle: {
+    marginTop: 2,
+    color: colors.textMuted,
+    fontSize: 12.5,
+    lineHeight: 17,
+  },
+  stepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  stepButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+  },
+  stepValue: {
+    width: 50,
+    textAlign: 'center',
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '800',
+    fontVariant: ['tabular-nums'],
+  },
+  block: {
+    paddingHorizontal: 14,
+    paddingTop: 12,
+    paddingBottom: 14,
+  },
+  blockTitle: {
+    marginBottom: 10,
+    color: colors.text,
+    fontSize: 15.5,
+    fontWeight: '700',
+  },
+  segmented: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: radii.md,
+    backgroundColor: 'rgba(0, 0, 0, 0.3)',
+  },
+  segment: {
+    flex: 1,
+    height: 38,
+    borderRadius: radii.md - 3,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  segmentSelected: {
+    backgroundColor: colors.accent,
+  },
+  segmentText: {
+    color: colors.textSecondary,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  segmentTextSelected: {
+    color: colors.text,
+  },
+  previewFrame: {
+    margin: 12,
+    marginBottom: 0,
+    borderRadius: radii.md,
+    overflow: 'hidden',
+    // Grey backdrop stands in for the camera so the box strength is visible.
     backgroundColor: '#5B6472',
   },
   preview: {
-    minHeight: 72,
+    minHeight: 64,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
     justifyContent: 'center',
   },
   previewText: {
-    fontSize: 20,
+    fontSize: 19,
+    letterSpacing: 1,
     fontWeight: '600',
     textShadowOffset: { width: 0, height: 1 },
     textShadowRadius: 6,
-  },
-  fieldLabel: {
-    marginTop: spacing.lg,
-    marginBottom: spacing.sm,
-    color: colors.textSecondary,
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  fieldLabelInline: {
-    color: colors.textSecondary,
-    fontSize: 14,
-    fontWeight: '700',
   },
   swatchRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
   },
   swatchRing: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
@@ -444,43 +632,24 @@ const styles = StyleSheet.create({
     borderColor: colors.accent,
   },
   swatch: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: colors.borderStrong,
   },
-  opacityRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  pressed: {
+    opacity: 0.75,
+  },
+  disabled: {
+    opacity: 0.4,
+  },
+  footnote: {
     marginTop: spacing.lg,
-  },
-  opacityValue: {
-    marginTop: 2,
-    color: colors.text,
-    fontSize: 17,
-    fontWeight: '800',
-    fontVariant: ['tabular-nums'],
-  },
-  stepButton: {
-    width: 56,
-    height: 44,
-    borderRadius: radii.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.06)',
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  stepButtonGap: {
-    marginLeft: spacing.sm,
-  },
-  note: {
-    marginTop: spacing.lg,
+    textAlign: 'center',
     color: colors.textMuted,
-    fontSize: 12.5,
-    lineHeight: 18,
+    fontSize: 12,
   },
 });

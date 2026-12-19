@@ -20,6 +20,7 @@ export const OVERLAY_OPACITY_STEP = 0.1;
 
 export const OVERLAY_COLOR_SWATCHES: readonly ColorSwatch[] = [
   { name: 'Black', hex: OVERLAY_COLOR_DEFAULT },
+  { name: 'Grey', hex: '#3A3A3C' },
   { name: 'Slate', hex: '#1F2937' },
   { name: 'Navy', hex: '#0B1F3A' },
   { name: 'Forest', hex: '#12301F' },
