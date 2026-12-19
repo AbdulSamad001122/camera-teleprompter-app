@@ -39,6 +39,12 @@ const DEFAULT_PALETTE = overlayPalette(
 const HANDLE_HEIGHT = 26;
 /** Finger travel (px) before a press on the script becomes a scroll drag. */
 export const SCRIPT_DRAG_THRESHOLD = 6;
+/**
+ * How long a finger must rest on the script, without moving, before it counts
+ * as holding the screen. Until then the touch may still become a scroll, and
+ * a scroll must never pause the script or the video.
+ */
+export const SCRIPT_HOLD_DELAY_MS = 250;
 const CONTENT_HORIZONTAL_PADDING = 20;
 
 export interface ScriptOverlayProps {
@@ -216,6 +222,11 @@ export function ScriptOverlay({
       gesture.startOffset = 0;
     }
   }, [preparing, recording, scrollTo]);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = null;
+  }, []);
   const onHoldChangeRef = useRef(onHoldChange);
   useEffect(() => {
     onHoldChangeRef.current = onHoldChange;
@@ -223,16 +234,24 @@ export function ScriptOverlay({
 
   const handleScriptGrant = useCallback(
     (event: GestureResponderEvent) => {
-      gestureRef.current = {
+      const gesture = {
         startY: event.nativeEvent.pageY,
         lastY: event.nativeEvent.pageY,
         startOffset: getOffset(),
         dragging: false,
-        holding: true,
+        holding: false,
       };
-      onHoldChangeRef.current?.(true);
+      gestureRef.current = gesture;
+      // Only a still finger becomes a hold (pause / scroll, per Settings).
+      clearHoldTimer();
+      holdTimerRef.current = setTimeout(() => {
+        holdTimerRef.current = null;
+        if (gestureRef.current !== gesture || gesture.dragging) return;
+        gesture.holding = true;
+        onHoldChangeRef.current?.(true);
+      }, SCRIPT_HOLD_DELAY_MS);
     },
-    [getOffset],
+    [getOffset, clearHoldTimer],
   );
 
   const handleScriptMove = useCallback(
@@ -245,6 +264,13 @@ export function ScriptOverlay({
         if (Math.abs(pageY - gesture.startY) < SCRIPT_DRAG_THRESHOLD) return;
         // Start from here so crossing the threshold does not jump the text.
         gesture.dragging = true;
+        // Scrolling is not holding: cancel a pending hold, and end one that
+        // already began, so the script and video carry on while dragging.
+        clearHoldTimer();
+        if (gesture.holding) {
+          gesture.holding = false;
+          onHoldChangeRef.current?.(false);
+        }
         gesture.startY = pageY;
         gesture.startOffset = getOffset();
         setDragging(true);
@@ -253,24 +279,26 @@ export function ScriptOverlay({
       // Finger up → text moves up (later lines), like any scroll view.
       scrollTo(gesture.startOffset - (pageY - gesture.startY));
     },
-    [getOffset, scrollTo],
+    [getOffset, scrollTo, clearHoldTimer],
   );
 
   const handleScriptEnd = useCallback(() => {
+    clearHoldTimer();
     const gesture = gestureRef.current;
     gestureRef.current = null;
     if (!gesture) return;
     if (gesture.dragging) setDragging(false);
     if (gesture.holding) onHoldChangeRef.current?.(false);
-  }, []);
+  }, [clearHoldTimer]);
 
   // Never leave the screen "held" if the overlay unmounts mid-press.
   useEffect(
     () => () => {
+      clearHoldTimer();
       if (gestureRef.current?.holding) onHoldChangeRef.current?.(false);
       gestureRef.current = null;
     },
-    [],
+    [clearHoldTimer],
   );
 
   useEffect(() => {

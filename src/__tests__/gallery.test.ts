@@ -3,6 +3,7 @@ import { File } from 'expo-file-system';
 import {
   fileNameFromPath,
   GALLERY_ALBUM_NAME,
+  isContentUri,
   saveRecordingToGallery,
   toFileUri,
 } from '../services/gallery';
@@ -82,7 +83,7 @@ describe('saveRecordingToGallery', () => {
     expect(mockAlbumGet).toHaveBeenCalledWith(GALLERY_ALBUM_NAME);
     expect(mockAssetCreate).toHaveBeenCalledWith(RECORDING_URI, album);
     expect(mockAlbumCreate).not.toHaveBeenCalled();
-    expect(result).toEqual({ fileName: 'recording-123.mp4', addedToAlbum: true });
+    expect(result).toEqual({ fileName: 'recording-123.mp4', addedToAlbum: true, assetId: 'asset-1' });
 
     expect(File).toHaveBeenCalledWith(RECORDING_URI);
     expect(mockDelete).toHaveBeenCalledTimes(1);
@@ -98,7 +99,7 @@ describe('saveRecordingToGallery', () => {
 
     expect(mockAssetCreate).toHaveBeenCalledWith(RECORDING_URI);
     expect(mockAlbumCreate).toHaveBeenCalledWith(GALLERY_ALBUM_NAME, [asset]);
-    expect(result).toEqual({ fileName: 'recording-123.mp4', addedToAlbum: true });
+    expect(result).toEqual({ fileName: 'recording-123.mp4', addedToAlbum: true, assetId: 'asset-1' });
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
@@ -110,7 +111,9 @@ describe('saveRecordingToGallery', () => {
 
     const result = await saveRecordingToGallery(RECORDING_PATH);
 
-    expect(result).toEqual({ fileName: 'recording-123.mp4', addedToAlbum: false });
+    expect(result).toEqual(
+      expect.objectContaining({ fileName: 'recording-123.mp4', addedToAlbum: false }),
+    );
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
@@ -120,10 +123,9 @@ describe('saveRecordingToGallery', () => {
     mockAssetCreate.mockResolvedValue(asset);
     mockAlbumCreate.mockResolvedValue({ id: 'album-new' });
 
-    await expect(saveRecordingToGallery(RECORDING_PATH)).resolves.toEqual({
-      fileName: 'recording-123.mp4',
-      addedToAlbum: true,
-    });
+    await expect(saveRecordingToGallery(RECORDING_PATH)).resolves.toEqual(
+      expect.objectContaining({ fileName: 'recording-123.mp4', addedToAlbum: true }),
+    );
     expect(mockAssetCreate).toHaveBeenCalledWith(RECORDING_URI);
   });
 
@@ -152,9 +154,16 @@ describe('saveRecordingToGallery', () => {
       throw new Error('file busy');
     });
 
-    await expect(saveRecordingToGallery(RECORDING_PATH)).resolves.toEqual({
-      fileName: 'recording-123.mp4',
-      addedToAlbum: true,
-    });
+    await expect(saveRecordingToGallery(RECORDING_PATH)).resolves.toEqual(
+      expect.objectContaining({ fileName: 'recording-123.mp4', addedToAlbum: true }),
+    );
+  });
+});
+
+describe('opening a recording', () => {
+  it('recognises Android media URIs', () => {
+    expect(isContentUri('content://media/external/video/media/1')).toBe(true);
+    expect(isContentUri('ph://ABC')).toBe(false);
+    expect(isContentUri(null)).toBe(false);
   });
 });

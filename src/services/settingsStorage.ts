@@ -57,6 +57,8 @@ export interface AppSettings {
   textColor: string;
   /** Show a centre line and face outline to help keep the face centred. */
   showCenterGuide: boolean;
+  /** Gallery id of the most recent saved take, for the thumbnail button. */
+  lastRecordingId: string | null;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -71,6 +73,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   overlayOpacity: OVERLAY_OPACITY_DEFAULT,
   textColor: TEXT_COLOR_DEFAULT,
   showCenterGuide: true,
+  lastRecordingId: null,
 };
 
 /**
@@ -118,6 +121,11 @@ export function sanitizeSettings(raw: unknown): AppSettings {
       ? record.showCenterGuide
       : DEFAULT_SETTINGS.showCenterGuide;
 
+  const lastRecordingId =
+    typeof record.lastRecordingId === 'string' && record.lastRecordingId.length > 0
+      ? record.lastRecordingId
+      : null;
+
   return {
     script,
     wpm,
@@ -130,6 +138,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     overlayOpacity,
     textColor,
     showCenterGuide,
+    lastRecordingId,
   };
 }
 

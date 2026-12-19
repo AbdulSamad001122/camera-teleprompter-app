@@ -36,7 +36,11 @@ import { useAppIsActive } from '../hooks/useAppIsActive';
 import { useCameraVideoOutput } from '../hooks/useCameraVideoOutput';
 import { useSettings } from '../hooks/useSettings';
 import { useVideoRecording, VIDEO_PAUSE_SUPPORTED } from '../hooks/useVideoRecording';
-import { GALLERY_ALBUM_NAME, type GallerySaveResult } from '../services/gallery';
+import {
+  GALLERY_ALBUM_NAME,
+  openRecordingInGallery,
+  type GallerySaveResult,
+} from '../services/gallery';
 import { getScrollDiagnostics, updateScrollDiagnostics } from '../services/scrollDiagnostics';
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, spacing } from '../theme';
@@ -179,13 +183,22 @@ export function TeleprompterScreen() {
   // ------------------------------------------------------------------ recording
   const handleSaved = useCallback(
     (result: GallerySaveResult) => {
+      if (result.assetId) {
+        updateSettings({ lastRecordingId: result.assetId });
+        void saveSettingsNow();
+      }
       showToast(
         result.addedToAlbum ? `Saved to ${GALLERY_ALBUM_NAME}` : 'Saved to Gallery',
         'success',
       );
     },
-    [showToast],
+    [showToast, updateSettings, saveSettingsNow],
   );
+  const handleOpenLastRecording = useCallback(() => {
+    void openRecordingInGallery(settings.lastRecordingId).then((opened) => {
+      if (!opened) showToast('Could not open the gallery', 'error');
+    });
+  }, [settings.lastRecordingId, showToast]);
   const handleRecordingError = useCallback(
     (message: string) => {
       showToast(message, 'error');
@@ -485,10 +498,8 @@ export function TeleprompterScreen() {
           reachedEnd={reachedEnd}
           qualityLabel={preset.label}
           locked={locked}
-          canFlip={canFlipNow}
           onOpenQuality={openQuality}
           onOpenSettings={openSettingsSheet}
-          onFlipCamera={handleFlipCamera}
           onOpenDiagnostics={openDiagnostics}
         />
 
@@ -529,6 +540,10 @@ export function TeleprompterScreen() {
           onRecordPress={handleRecordPress}
           micPermissionMissing={micMissing}
           onEnableMic={openSettings}
+          lastRecordingId={settings.lastRecordingId}
+          onOpenLastRecording={handleOpenLastRecording}
+          canFlip={canFlipNow}
+          onFlipCamera={handleFlipCamera}
         />
       </View>
 

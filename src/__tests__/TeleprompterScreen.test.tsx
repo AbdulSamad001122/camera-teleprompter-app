@@ -7,6 +7,7 @@ import { AppState, Dimensions, Linking, StyleSheet, type StyleProp, type ViewSty
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
+import { SCRIPT_HOLD_DELAY_MS } from '../components/ScriptOverlay';
 import { computeOverlayHeight } from '../components/TeleprompterStage';
 import { TeleprompterScreen } from '../screens/TeleprompterScreen';
 import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
@@ -90,6 +91,7 @@ jest.mock('react-native-vision-camera', () => {
 });
 
 jest.mock('../services/gallery', () => ({
+  ...jest.requireActual('../services/gallery'),
   GALLERY_ALBUM_NAME: 'TeleprompterCam',
   saveRecordingToGallery: (...args: unknown[]) => mockSaveToGallery(...args),
 }));
@@ -1082,7 +1084,7 @@ describe('scrolling during a take', () => {
     await pressRecordAndWaitForCountdownEnd();
     await advance(500);
 
-    await fireEvent(screen.getByTestId('brand-button'), 'longPress');
+    await fireEvent(screen.getByTestId('status-chip-button'), 'longPress');
 
     expect(screen.getByTestId('scroll-diagnostics')).toBeOnTheScreen();
     expect(screen.getByTestId('diag-status')).toHaveTextContent(
@@ -1752,6 +1754,9 @@ describe('scrolling the script with a finger', () => {
     await advance(1000);
     const viewport = screen.getByTestId('script-viewport');
     await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 300 } });
+    // Not a hold yet: the touch might still become a scroll.
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    await advance(SCRIPT_HOLD_DELAY_MS);
     expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
     const held = offsetNow();
     await advance(1000);
@@ -1951,5 +1956,106 @@ describe('face centre guide', () => {
     await seedSettings({ showCenterGuide: false });
     await renderMainScreen();
     expect(screen.queryByTestId('center-guide')).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scrolling never pauses the take; latest recording shortcut
+// ---------------------------------------------------------------------------
+
+describe('scrolling while recording does not pause', () => {
+  const SCRIPT = 'One two three four five six seven eight nine ten eleven twelve';
+
+  async function renderMeasured(): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  it('drags the script without pausing the script state or the video', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1500);
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 500 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 490 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 300 } });
+    await advance(1500);
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    expect(screen.getByTestId('status-chip')).toHaveTextContent(/^REC/);
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 300 } });
+    await advance(1500);
+    expect(recorder.pauseRecording).not.toHaveBeenCalled();
+  });
+
+  it('ends a still hold as soon as the finger starts scrolling', async () => {
+    await renderMeasured();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1500);
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 500 } });
+    await advance(SCRIPT_HOLD_DELAY_MS);
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 480 } });
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 480 } });
+  });
+});
+
+describe('latest recording shortcut', () => {
+  const ASSET = 'content://media/external/video/media/42';
+
+  it('shows the saved take, opens it, and remembers it for next launch', async () => {
+    const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(true as never);
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    expect(screen.getByTestId('last-recording-empty')).toBeOnTheScreen();
+
+    await pressRecordAndWaitForCountdownEnd();
+    mockSaveToGallery.mockResolvedValueOnce({
+      fileName: 'take-1.mp4',
+      addedToAlbum: true,
+      assetId: ASSET,
+    });
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => {
+      recorder.finish('/cache/take-1.mp4');
+    });
+
+    expect(screen.getByTestId('last-recording-thumbnail').props.source).toEqual({ uri: ASSET });
+    expect(screen.getByTestId('last-recording-button')).toBeEnabled();
+    expect(lastStored().lastRecordingId).toBe(ASSET);
+
+    openURL.mockClear();
+    await fireEvent.press(screen.getByTestId('last-recording-button'));
+    await act(async () => {});
+    // jest runs as iOS, which opens the Photos app (Android opens the video itself).
+    expect(openURL).toHaveBeenCalledWith('photos-redirect://');
+    openURL.mockRestore();
+  });
+
+  it('is shown from the saved id and locked during a take', async () => {
+    await seedSettings({ script: 'Hello there', lastRecordingId: ASSET });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    expect(screen.getByTestId('last-recording-thumbnail')).toBeOnTheScreen();
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('last-recording-button')).toBeDisabled();
+  });
+
+  it('falls back to a play icon if the video can no longer be loaded', async () => {
+    await seedSettings({ lastRecordingId: ASSET });
+    await renderMainScreen();
+    await fireEvent(screen.getByTestId('last-recording-thumbnail'), 'error');
+    expect(screen.getByTestId('last-recording-icon')).toBeOnTheScreen();
   });
 });

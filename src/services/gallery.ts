@@ -1,5 +1,6 @@
 import { File } from 'expo-file-system';
 import { Album, Asset, MediaLibrary } from 'expo-media-library';
+import { Linking, Platform } from 'react-native';
 
 /** Album that finished recordings are grouped into. */
 export const GALLERY_ALBUM_NAME = 'TeleprompterCam';
@@ -8,6 +9,11 @@ export interface GallerySaveResult {
   fileName: string;
   /** False when the video reached the gallery but the album step failed. */
   addedToAlbum: boolean;
+  /**
+   * The gallery item's id: a `content://` URI on Android, a Photos
+   * identifier on iOS. Used for the last-recording thumbnail.
+   */
+  assetId: string | null;
 }
 
 /**
@@ -42,13 +48,16 @@ export async function saveRecordingToGallery(recordingPath: string): Promise<Gal
 
   const uri = toFileUri(recordingPath);
   let addedToAlbum = false;
+  let assetId: string | null = null;
 
   const existingAlbum = await Album.get(GALLERY_ALBUM_NAME).catch(() => null);
   if (existingAlbum) {
-    await Asset.create(uri, existingAlbum);
+    const asset = await Asset.create(uri, existingAlbum);
+    assetId = asset?.id ?? null;
     addedToAlbum = true;
   } else {
     const asset = await Asset.create(uri);
+    assetId = asset?.id ?? null;
     try {
       await Album.create(GALLERY_ALBUM_NAME, [asset]);
       addedToAlbum = true;
@@ -64,5 +73,32 @@ export async function saveRecordingToGallery(recordingPath: string): Promise<Gal
     console.warn('[gallery] Could not remove the temporary recording.', error);
   }
 
-  return { fileName: fileNameFromPath(recordingPath), addedToAlbum };
+  return { fileName: fileNameFromPath(recordingPath), addedToAlbum, assetId };
+}
+
+/** True when the id can be shown and opened directly (an Android media URI). */
+export function isContentUri(assetId: string | null | undefined): assetId is string {
+  return typeof assetId === 'string' && assetId.startsWith('content://');
+}
+
+/**
+ * Open a saved recording in the phone's gallery / video player. On Android
+ * the media `content://` URI opens straight in the gallery app; iOS cannot
+ * deep-link to one item, so it opens the Photos app. Returns false if nothing
+ * could be opened.
+ */
+export async function openRecordingInGallery(assetId: string | null): Promise<boolean> {
+  try {
+    if (Platform.OS === 'android' && isContentUri(assetId)) {
+      await Linking.openURL(assetId);
+      return true;
+    }
+    if (Platform.OS === 'ios') {
+      await Linking.openURL('photos-redirect://');
+      return true;
+    }
+  } catch (error) {
+    console.warn('[gallery] Could not open the recording.', error);
+  }
+  return false;
 }

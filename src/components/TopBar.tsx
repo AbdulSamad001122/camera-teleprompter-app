@@ -17,12 +17,9 @@ export interface TopBarProps {
   qualityLabel: string;
   /** True whenever the UI is locked (countdown, recording, saving). */
   locked: boolean;
-  /** Whether the flip button is usable right now (also during a take). */
-  canFlip: boolean;
   onOpenQuality: () => void;
   onOpenSettings: () => void;
-  onFlipCamera: () => void;
-  /** Long-press on the brand mark opens the hidden scroll diagnostics. */
+  /** Long-press on the status chip opens the hidden scroll diagnostics. */
   onOpenDiagnostics: () => void;
 }
 
@@ -49,14 +46,15 @@ function buildChip(
     return { text: `REC ${time}`, tone: 'rec', dot: true };
   }
   if (status === 'starting') return { text: 'Starting', tone: 'neutral', spinner: true };
-  if (status === 'stopping' || status === 'saving') return { text: 'Saving', tone: 'neutral', spinner: true };
+  if (status === 'stopping' || status === 'saving')
+    return { text: 'Saving', tone: 'neutral', spinner: true };
   return null;
 }
 
 /**
- * Top overlay: brand mark, live status chip (REC timer / paused / saving),
- * quality selector and camera flip. Non-interactive parts ignore touches so
- * holding them still pauses scrolling.
+ * Top overlay: live status chip (REC timer / paused / saving) plus settings
+ * and quality on the right. Camera flip lives in the bottom panel. Empty
+ * areas ignore touches so holding them still pauses scrolling.
  */
 export function TopBar({
   status,
@@ -66,10 +64,8 @@ export function TopBar({
   reachedEnd,
   qualityLabel,
   locked,
-  canFlip,
   onOpenQuality,
   onOpenSettings,
-  onFlipCamera,
   onOpenDiagnostics,
 }: TopBarProps) {
   const elapsed = useElapsedSeconds(startedAt, status === 'recording' && !videoPaused);
@@ -77,52 +73,48 @@ export function TopBar({
 
   return (
     <View style={styles.root} pointerEvents="box-none">
-      <Pressable
-        testID="brand-button"
-        style={styles.brand}
-        onLongPress={onOpenDiagnostics}
-        delayLongPress={700}
-        accessibilityRole="button"
-        accessibilityLabel="Teleprompter Camera. Long press for scroll diagnostics."
-      >
-        <Ionicons name="videocam" size={17} color={colors.text} />
-      </Pressable>
-
-      <View style={styles.chipContainer} pointerEvents="none">
+      <View style={styles.chipContainer} pointerEvents="box-none">
         {chip ? (
-          <View
-            testID="status-chip"
-            accessibilityLiveRegion="polite"
-            style={[styles.chip, chipToneStyles[chip.tone].container]}
+          // Long-press the status chip (visible during a take) for the hidden
+          // scroll diagnostics.
+          <Pressable
+            testID="status-chip-button"
+            onLongPress={onOpenDiagnostics}
+            delayLongPress={700}
+            accessibilityRole="button"
+            accessibilityLabel="Recording status. Long press for scroll diagnostics."
           >
-            {chip.dot ? <View style={styles.recDot} /> : null}
-            {chip.icon ? (
-              <Ionicons
-                name={chip.icon}
-                size={12}
-                color={chipToneStyles[chip.tone].text.color}
-                style={styles.chipIcon}
-              />
-            ) : null}
-            {chip.spinner ? (
-              <Ionicons name="ellipsis-horizontal" size={13} color={colors.textSecondary} style={styles.chipIcon} />
-            ) : null}
-            <Text style={[styles.chipText, chipToneStyles[chip.tone].text]} numberOfLines={1}>
-              {chip.text}
-            </Text>
-          </View>
+            <View
+              testID="status-chip"
+              accessibilityLiveRegion="polite"
+              style={[styles.chip, chipToneStyles[chip.tone].container]}
+            >
+              {chip.dot ? <View style={styles.recDot} /> : null}
+              {chip.icon ? (
+                <Ionicons
+                  name={chip.icon}
+                  size={12}
+                  color={chipToneStyles[chip.tone].text.color}
+                  style={styles.chipIcon}
+                />
+              ) : null}
+              {chip.spinner ? (
+                <Ionicons
+                  name="ellipsis-horizontal"
+                  size={13}
+                  color={colors.textSecondary}
+                  style={styles.chipIcon}
+                />
+              ) : null}
+              <Text style={[styles.chipText, chipToneStyles[chip.tone].text]} numberOfLines={1}>
+                {chip.text}
+              </Text>
+            </View>
+          </Pressable>
         ) : null}
       </View>
 
       <View style={styles.actions} pointerEvents="box-none">
-        <IconButton
-          name="settings-outline"
-          onPress={onOpenSettings}
-          accessibilityLabel="Settings"
-          disabled={locked}
-          testID="settings-button"
-          style={styles.settingsButton}
-        />
         <PillButton
           label={qualityLabel}
           onPress={onOpenQuality}
@@ -131,12 +123,12 @@ export function TopBar({
           testID="quality-button"
         />
         <IconButton
-          name="camera-reverse-outline"
-          onPress={onFlipCamera}
-          accessibilityLabel="Switch camera"
-          disabled={!canFlip}
-          testID="flip-camera-button"
-          style={styles.flipButton}
+          name="settings-outline"
+          onPress={onOpenSettings}
+          accessibilityLabel="Settings"
+          disabled={locked}
+          testID="settings-button"
+          style={styles.settingsButton}
         />
       </View>
     </View>
@@ -167,18 +159,8 @@ const styles = StyleSheet.create({
     height: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    justifyContent: 'flex-end',
     paddingHorizontal: 14,
-  },
-  brand: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
   },
   chipContainer: {
     ...StyleSheet.absoluteFill,
@@ -197,6 +179,7 @@ const styles = StyleSheet.create({
     width: 8,
     height: 8,
     borderRadius: 4,
+    marginRight: 7,
     backgroundColor: colors.accent,
   },
   chipIcon: {
@@ -212,10 +195,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
-  flipButton: {
-    marginLeft: 8,
-  },
   settingsButton: {
-    marginRight: 8,
+    marginLeft: 8,
   },
 });

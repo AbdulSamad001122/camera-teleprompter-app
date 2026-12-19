@@ -25,6 +25,7 @@ describe('sanitizeSettings', () => {
       overlayOpacity: 0.4,
       textColor: '#FFE066',
       showCenterGuide: false,
+      lastRecordingId: 'content://media/external/video/media/7',
     };
     expect(sanitizeSettings(input)).toEqual(input);
   });
@@ -54,6 +55,8 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ overlayOpacity: -2 }).overlayOpacity).toBe(0);
     expect(DEFAULT_SETTINGS.showCenterGuide).toBe(true);
     expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
+    expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
+    expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();
   });
 
   it('defaults to hold-to-pause with the video pausing along with the script', () => {

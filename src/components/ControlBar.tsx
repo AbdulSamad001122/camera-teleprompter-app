@@ -3,15 +3,10 @@ import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { isRecordingLocked, type RecordingStatus } from '../engine/recordingMachine';
-import {
-  FONT_SIZE_MAX,
-  FONT_SIZE_MIN,
-  WPM_MAX,
-  WPM_MIN,
-  WPM_STEP,
-} from '../engine/scrollEngine';
+import { FONT_SIZE_MAX, FONT_SIZE_MIN, WPM_MAX, WPM_MIN, WPM_STEP } from '../engine/scrollEngine';
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, shadows } from '../theme';
+import { LastRecordingButton } from './LastRecordingButton';
 import { RecordButton } from './RecordButton';
 import { StepButton } from './StepButton';
 
@@ -41,6 +36,13 @@ export interface ControlBarProps {
   micPermissionMissing: boolean;
   /** Opens system settings so the user can enable the microphone. */
   onEnableMic: () => void;
+  /** Gallery id of the latest saved take (thumbnail button), or null. */
+  lastRecordingId?: string | null;
+  onOpenLastRecording?: () => void;
+  /** Flip between front and back camera (also mid-take, when supported). */
+  onFlipCamera?: () => void;
+  /** Whether the flip button is usable right now. */
+  canFlip?: boolean;
 }
 
 /** Points added or removed by one tap on A− / A+ during a take. */
@@ -93,14 +95,15 @@ function hintFor(
   }
 }
 
-interface SideControlProps {
+interface ToolButtonProps {
   onPress: () => void;
   accessibilityLabel: string;
   testID: string;
   children: ReactNode;
 }
 
-function SideControl({ onPress, accessibilityLabel, testID, children }: SideControlProps) {
+/** Compact square button for the tools row (Aa, edit script). */
+function ToolButton({ onPress, accessibilityLabel, testID, children }: ToolButtonProps) {
   // The wrapper always claims the touch so a tap never falls through to the
   // HoldLayer and pauses the script.
   return (
@@ -111,7 +114,7 @@ function SideControl({ onPress, accessibilityLabel, testID, children }: SideCont
         accessibilityLabel={accessibilityLabel}
         hitSlop={4}
         testID={testID}
-        style={({ pressed }) => [styles.sideButton, pressed && styles.sideButtonPressed]}
+        style={({ pressed }) => [styles.toolButton, pressed && styles.pressed]}
       >
         {children}
       </Pressable>
@@ -120,9 +123,15 @@ function SideControl({ onPress, accessibilityLabel, testID, children }: SideCont
 }
 
 /**
- * Bottom glass panel: WPM speed −/+ stepper, capture controls and a contextual
- * hint. Speed and font size stay adjustable during a take (A−/A+ replace the
- * Aa and Script buttons); editing the script itself is only possible while idle.
+ * Bottom glass panel, laid out like a camera app:
+ *
+ * - Tools row: reading speed (− value +) on the left; text size (Aa) and
+ *   edit script on the right. During a take these become A− / A+ so the size
+ *   can change live without a sheet covering the script.
+ * - Capture row: the record button alone in the middle, flip camera on the
+ *   left and the latest-recording thumbnail on the right, each centred in its
+ *   half so nothing crowds the record button.
+ * - A contextual hint underneath.
  */
 export function ControlBar({
   wpm,
@@ -143,19 +152,16 @@ export function ControlBar({
   onRecordPress,
   micPermissionMissing,
   onEnableMic,
+  lastRecordingId = null,
+  onOpenLastRecording,
+  onFlipCamera,
+  canFlip = false,
 }: ControlBarProps) {
   const locked = isRecordingLocked(status);
   const adjustable = canAdjustLive(status);
-  const hint = hintFor(
-    status,
-    hasScript,
-    paused,
-    scriptPaused,
-    holdMode,
-    videoPaused,
-    reachedEnd,
-  );
+  const hint = hintFor(status, hasScript, paused, scriptPaused, holdMode, videoPaused, reachedEnd);
   const showMicNotice = micPermissionMissing && status === 'idle';
+  const flipDisabled = !canFlip || !onFlipCamera;
 
   return (
     <View style={styles.wrapper} pointerEvents="box-none">
@@ -175,96 +181,128 @@ export function ControlBar({
           </Pressable>
         ) : null}
 
-        <View style={styles.speedRow} pointerEvents="box-none">
-          <View style={styles.speedInfo} pointerEvents="none">
-            <View style={styles.speedLabelRow}>
-              <Ionicons name="speedometer-outline" size={13} color={colors.textMuted} />
-              <Text style={styles.eyebrow}>SPEED</Text>
-            </View>
-            <Text testID="wpm-value" style={styles.speedValue}>
-              {wpm} <Text style={styles.speedUnit}>WPM</Text>
-            </Text>
-          </View>
-          <View style={styles.speedSteppers} pointerEvents="box-none">
+        {/* ---------------------------------------------------- tools row */}
+        <View style={styles.toolsRow} pointerEvents="box-none">
+          <View style={styles.speedGroup} pointerEvents="box-none">
             <StepButton
               onStep={() => onWpmStep(-WPM_STEP)}
               onCommit={onSettingsCommit}
               disabled={!adjustable || wpm <= WPM_MIN}
               accessibilityLabel={`Slower, currently ${wpm} words per minute`}
               testID="wpm-decrease"
-              style={styles.speedButton}
-              pressedStyle={styles.sideButtonPressed}
-              disabledStyle={styles.sideButtonDisabled}
+              style={styles.stepperButton}
+              pressedStyle={styles.pressed}
+              disabledStyle={styles.disabled}
             >
-              <Ionicons name="remove" size={22} color={colors.text} />
+              <Ionicons name="remove" size={20} color={colors.text} />
             </StepButton>
+            <View style={styles.speedInfo} pointerEvents="none">
+              <Text style={styles.eyebrow}>SPEED</Text>
+              <Text testID="wpm-value" style={styles.speedValue}>
+                {wpm} <Text style={styles.speedUnit}>WPM</Text>
+              </Text>
+            </View>
             <StepButton
               onStep={() => onWpmStep(WPM_STEP)}
               onCommit={onSettingsCommit}
               disabled={!adjustable || wpm >= WPM_MAX}
               accessibilityLabel={`Faster, currently ${wpm} words per minute`}
               testID="wpm-increase"
-              style={[styles.speedButton, styles.speedButtonGap]}
-              pressedStyle={styles.sideButtonPressed}
-              disabledStyle={styles.sideButtonDisabled}
+              style={styles.stepperButton}
+              pressedStyle={styles.pressed}
+              disabledStyle={styles.disabled}
             >
-              <Ionicons name="add" size={22} color={colors.text} />
+              <Ionicons name="add" size={20} color={colors.text} />
             </StepButton>
+          </View>
+
+          <View style={styles.toolGroup} pointerEvents="box-none">
+            {locked ? (
+              // During a take the font sheet would cover the script, so the
+              // tools become inline size steppers that apply instantly.
+              <>
+                <StepButton
+                  onStep={() => onFontStep(-FONT_STEP)}
+                  onCommit={onSettingsCommit}
+                  disabled={!adjustable || fontSize <= FONT_SIZE_MIN}
+                  accessibilityLabel={`Smaller script text, currently ${fontSize}`}
+                  testID="font-decrease-button"
+                  style={styles.toolButton}
+                  pressedStyle={styles.pressed}
+                  disabledStyle={styles.disabled}
+                >
+                  <Text style={styles.stepLabel}>A−</Text>
+                  <Text style={styles.stepValue}>{fontSize}</Text>
+                </StepButton>
+                <StepButton
+                  onStep={() => onFontStep(FONT_STEP)}
+                  onCommit={onSettingsCommit}
+                  disabled={!adjustable || fontSize >= FONT_SIZE_MAX}
+                  accessibilityLabel={`Larger script text, currently ${fontSize}`}
+                  testID="font-increase-button"
+                  style={styles.toolButton}
+                  pressedStyle={styles.pressed}
+                  disabledStyle={styles.disabled}
+                >
+                  <Text style={styles.stepLabelLarge}>A+</Text>
+                  <Text style={styles.stepValue}>{fontSize}</Text>
+                </StepButton>
+              </>
+            ) : (
+              <>
+                <ToolButton
+                  onPress={onOpenFontSize}
+                  accessibilityLabel={`Script font size, currently ${fontSize}`}
+                  testID="font-size-button"
+                >
+                  <Text style={styles.aaLabel}>Aa</Text>
+                </ToolButton>
+                <ToolButton
+                  onPress={onOpenScript}
+                  accessibilityLabel="Edit script"
+                  testID="script-button"
+                >
+                  <Ionicons name="create-outline" size={21} color={colors.text} />
+                </ToolButton>
+              </>
+            )}
           </View>
         </View>
 
-        <View style={styles.transportRow} pointerEvents="box-none">
-          {locked ? (
-            // During a take the font sheet would cover the script, so the side
-            // buttons become inline size steppers that apply instantly.
-            <StepButton
-              onStep={() => onFontStep(-FONT_STEP)}
-              onCommit={onSettingsCommit}
-              disabled={!adjustable || fontSize <= FONT_SIZE_MIN}
-              accessibilityLabel={`Smaller script text, currently ${fontSize}`}
-              testID="font-decrease-button"
-              style={styles.sideButton}
-              pressedStyle={styles.sideButtonPressed}
-              disabledStyle={styles.sideButtonDisabled}
-            >
-              <Text style={styles.stepLabel}>A−</Text>
-              <Text style={styles.stepValue}>{fontSize}</Text>
-            </StepButton>
-          ) : (
-            <SideControl
-              onPress={onOpenFontSize}
-              accessibilityLabel={`Script font size, currently ${fontSize}`}
-              testID="font-size-button"
-            >
-              <Text style={styles.aaLabel}>Aa</Text>
-            </SideControl>
-          )}
+        <View style={styles.divider} pointerEvents="none" />
+
+        {/* -------------------------------------------------- capture row */}
+        <View style={styles.captureRow} pointerEvents="box-none">
+          <View style={styles.captureSide} pointerEvents="box-none">
+            <View onStartShouldSetResponder={() => true} testID="flip-camera-button-guard">
+              <Pressable
+                onPress={() => onFlipCamera?.()}
+                disabled={flipDisabled}
+                accessibilityRole="button"
+                accessibilityLabel="Switch camera"
+                accessibilityState={{ disabled: flipDisabled }}
+                hitSlop={6}
+                testID="flip-camera-button"
+                style={({ pressed }) => [
+                  styles.flipButton,
+                  flipDisabled && styles.disabled,
+                  pressed && !flipDisabled && styles.pressed,
+                ]}
+              >
+                <Ionicons name="camera-reverse-outline" size={24} color={colors.text} />
+              </Pressable>
+            </View>
+          </View>
 
           <RecordButton status={status} onPress={onRecordPress} recordDisabled={recordDisabled} />
 
-          {locked ? (
-            <StepButton
-              onStep={() => onFontStep(FONT_STEP)}
-              onCommit={onSettingsCommit}
-              disabled={!adjustable || fontSize >= FONT_SIZE_MAX}
-              accessibilityLabel={`Larger script text, currently ${fontSize}`}
-              testID="font-increase-button"
-              style={styles.sideButton}
-              pressedStyle={styles.sideButtonPressed}
-              disabledStyle={styles.sideButtonDisabled}
-            >
-              <Text style={styles.stepLabelLarge}>A+</Text>
-              <Text style={styles.stepValue}>{fontSize}</Text>
-            </StepButton>
-          ) : (
-            <SideControl
-              onPress={onOpenScript}
-              accessibilityLabel="Edit script"
-              testID="script-button"
-            >
-              <Ionicons name="create-outline" size={22} color={colors.text} />
-            </SideControl>
-          )}
+          <View style={styles.captureSide} pointerEvents="box-none">
+            <LastRecordingButton
+              assetId={lastRecordingId}
+              disabled={locked || !onOpenLastRecording}
+              onPress={() => onOpenLastRecording?.()}
+            />
+          </View>
         </View>
 
         <View style={styles.hintWrap} pointerEvents="none">
@@ -279,13 +317,13 @@ export function ControlBar({
 
 const styles = StyleSheet.create({
   wrapper: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 12,
     paddingBottom: 4,
   },
   panel: {
     paddingHorizontal: 14,
     paddingTop: 12,
-    paddingBottom: 12,
+    paddingBottom: 10,
     borderRadius: radii.xl,
   },
   panelBackground: {
@@ -316,103 +354,119 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
   },
-  speedRow: {
+  // Tools row ---------------------------------------------------------------
+  toolsRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    minHeight: 44,
+    justifyContent: 'space-between',
+  },
+  speedGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  stepperButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
   },
   speedInfo: {
-    minWidth: 92,
-  },
-  speedLabelRow: {
-    flexDirection: 'row',
+    width: 82,
     alignItems: 'center',
   },
   eyebrow: {
-    marginLeft: 5,
     color: colors.textMuted,
-    fontSize: 10.5,
+    fontSize: 9.5,
     fontWeight: '700',
     letterSpacing: 1.3,
   },
   speedValue: {
-    marginTop: 1,
     color: colors.text,
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '800',
     fontVariant: ['tabular-nums'],
   },
   speedUnit: {
     color: colors.textSecondary,
-    fontSize: 12,
+    fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.4,
   },
-  speedSteppers: {
-    flex: 1,
+  toolGroup: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
+    alignItems: 'center',
+    columnGap: 8,
   },
-  speedButton: {
-    width: 64,
-    height: 44,
-    borderRadius: radii.md,
+  toolButton: {
+    width: 46,
+    height: 42,
+    borderRadius: radii.sm,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
-  },
-  speedButtonGap: {
-    marginLeft: 10,
-  },
-  transportRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 6,
-    paddingHorizontal: 4,
-  },
-  sideButton: {
-    width: 56,
-    height: 48,
-    borderRadius: radii.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  sideButtonPressed: {
-    opacity: 0.75,
-    transform: [{ scale: 0.95 }],
-  },
-  sideButtonDisabled: {
-    opacity: 0.4,
   },
   aaLabel: {
     color: colors.text,
-    fontSize: 18,
+    fontSize: 17,
     fontWeight: '700',
     letterSpacing: -0.3,
   },
   stepLabel: {
     color: colors.text,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
-    lineHeight: 18,
+    lineHeight: 17,
   },
   stepLabelLarge: {
     color: colors.text,
-    fontSize: 19,
+    fontSize: 17,
     fontWeight: '800',
-    lineHeight: 22,
+    lineHeight: 20,
   },
   stepValue: {
     color: colors.textMuted,
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    marginTop: 12,
+    marginBottom: 10,
+    backgroundColor: colors.border,
+  },
+  // Capture row -------------------------------------------------------------
+  captureRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  captureSide: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  flipButton: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  pressed: {
+    opacity: 0.75,
+    transform: [{ scale: 0.95 }],
+  },
+  disabled: {
+    opacity: 0.4,
   },
   hintWrap: {
     marginTop: 8,
