@@ -34,31 +34,31 @@ export const colors = {
 } as const;
 
 /**
- * Dark green look for the Settings page, built around the app icon's green
- * (#15803D).
+ * Dark, minimal look for the Settings page: near-black and quiet greys,
+ * with the app icon's green (#15803D) only on switches and selections.
  */
 export const greenTheme = {
-  sheet: '#08160F',
-  sheetBorder: 'rgba(74, 222, 128, 0.16)',
-  card: '#0F2419',
-  cardBorder: 'rgba(74, 222, 128, 0.10)',
-  divider: 'rgba(134, 239, 172, 0.14)',
-  iconWell: 'rgba(34, 197, 94, 0.16)',
-  icon: '#86EFAC',
+  sheet: '#0B0C0D',
+  sheetBorder: 'rgba(255, 255, 255, 0.06)',
+  card: '#141616',
+  cardBorder: 'transparent',
+  divider: 'rgba(255, 255, 255, 0.06)',
+  iconWell: 'rgba(255, 255, 255, 0.05)',
+  icon: 'rgba(255, 255, 255, 0.62)',
   /** Section headings. */
-  heading: '#4ADE80',
+  heading: 'rgba(255, 255, 255, 0.42)',
   /** Switches "on", selected options. */
-  accent: '#16A34A',
+  accent: '#15803D',
   /** The app icon's green: selected segment fill. */
-  accentDeep: '#15803D',
-  accentBright: '#22C55E',
-  accentSoft: 'rgba(34, 197, 94, 0.14)',
-  accentBorder: 'rgba(74, 222, 128, 0.55)',
-  control: 'rgba(134, 239, 172, 0.10)',
-  track: 'rgba(134, 239, 172, 0.16)',
-  well: 'rgba(0, 0, 0, 0.28)',
-  textMuted: 'rgba(220, 252, 231, 0.55)',
-  textSecondary: 'rgba(220, 252, 231, 0.78)',
+  accentDeep: '#166534',
+  accentBright: '#16A34A',
+  accentSoft: 'rgba(21, 128, 61, 0.12)',
+  accentBorder: 'rgba(22, 163, 74, 0.45)',
+  control: 'rgba(255, 255, 255, 0.07)',
+  track: 'rgba(255, 255, 255, 0.12)',
+  well: 'rgba(255, 255, 255, 0.04)',
+  textMuted: 'rgba(255, 255, 255, 0.45)',
+  textSecondary: 'rgba(255, 255, 255, 0.68)',
 } as const;
 
 export const spacing = {

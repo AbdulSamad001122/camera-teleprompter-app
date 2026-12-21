@@ -355,7 +355,7 @@ export function ControlBar({
                 pressed && !locked && styles.pressed,
               ]}
             >
-              <Ionicons name="settings-outline" size={20} color={colors.text} />
+              <Ionicons name="settings-outline" size={24} color={colors.text} />
             </Pressable>
           </View>
         ) : null}
@@ -503,15 +503,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  // Lifted a little and set in from the edge, clear of the screen corner.
   settingsCorner: {
     position: 'absolute',
-    right: 0,
-    bottom: 2,
+    right: 8,
+    bottom: 16,
   },
   settingsButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.glass,

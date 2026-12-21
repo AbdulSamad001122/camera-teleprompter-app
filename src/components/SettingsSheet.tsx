@@ -528,8 +528,8 @@ export function SettingsSheet({
             <Card>
               <SwitchRow
                 icon="bluetooth-outline"
-                title="Use a shutter remote"
-                subtitle="Press: start or stop recording. Double press: restart the take without saving it. Hold: stop or resume the script (practice when not recording). The phone's volume buttons work the same way."
+                title="Shutter remote"
+                subtitle="Press: record / stop · Double: restart · Hold: pause script"
                 value={remoteControl}
                 onChange={onRemoteControlChange}
                 testIDPrefix="remote-control"
