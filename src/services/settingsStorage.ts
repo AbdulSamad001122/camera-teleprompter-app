@@ -17,9 +17,16 @@ import {
   TEXT_COLOR_DEFAULT,
 } from '../engine/overlayAppearance';
 import { DEFAULT_QUALITY_ID, isQualityId, type QualityId } from '../engine/quality';
+import { clampOverlaySize, OVERLAY_SIZE_DEFAULT } from '../engine/overlayLayout';
 
 export const SETTINGS_STORAGE_KEY = 'teleprompter.settings.v1';
-export const DEFAULT_OVERLAY_POSITION = 0.1;
+export const DEFAULT_OVERLAY_POSITION = 0;
+/**
+ * Bumped when the screen layout changes enough that a saved script-card
+ * position no longer makes sense. Version 2 put the card right under the
+ * status bar (buttons below it), so older saved positions reset to the top.
+ */
+export const LAYOUT_VERSION = 2;
 
 /**
  * What pressing and holding the screen does during a take.
@@ -41,6 +48,8 @@ export interface AppSettings {
   fontSize: number;
   /** Vertical position of the overlay on the stage, 0 (top) to 1 (bottom). */
   overlayPosition: number;
+  /** Script card height as a share (0-1) of the space it can use. */
+  overlaySize: number;
   /** Preferred recording quality preset. */
   qualityId: QualityId;
   /** What holding the screen does while recording. */
@@ -55,12 +64,21 @@ export interface AppSettings {
   textColor: string;
   /** Show a centre line and face outline to help keep the face centred. */
   showCenterGuide: boolean;
+  /** Show a level line that shows how far the camera is tilted. */
+  showLevelLine: boolean;
+  /**
+   * A Bluetooth shutter remote (and the volume buttons) controls the app:
+   * press to record / stop, hold to stop or resume the script.
+   */
+  remoteControl: boolean;
   /** Camera brightness in exposure stops (EV), −2 … +2. */
   brightness: number;
   /** Framing zoom, 1.0× … 2.0×. */
   zoom: number;
   /** Gallery id of the most recent saved take, for the thumbnail button. */
   lastRecordingId: string | null;
+  /** Screen layout the saved overlay position belongs to (see LAYOUT_VERSION). */
+  layoutVersion: number;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -68,6 +86,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   wpm: WPM_DEFAULT,
   fontSize: FONT_SIZE_DEFAULT,
   overlayPosition: DEFAULT_OVERLAY_POSITION,
+  overlaySize: OVERLAY_SIZE_DEFAULT,
   qualityId: DEFAULT_QUALITY_ID,
   holdMode: 'holdToPause',
   pauseVideoWithScript: true,
@@ -75,9 +94,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   overlayOpacity: OVERLAY_OPACITY_DEFAULT,
   textColor: TEXT_COLOR_DEFAULT,
   showCenterGuide: true,
+  showLevelLine: true,
+  remoteControl: true,
   brightness: BRIGHTNESS_DEFAULT,
   zoom: ZOOM_DEFAULT,
   lastRecordingId: null,
+  layoutVersion: LAYOUT_VERSION,
 };
 
 /**
@@ -98,10 +120,18 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     typeof record.fontSize === 'number' && Number.isFinite(record.fontSize)
       ? clampFontSize(record.fontSize)
       : DEFAULT_SETTINGS.fontSize;
+  // A position saved under an older layout resets to the top (by the lens).
+  const sameLayout = record.layoutVersion === LAYOUT_VERSION;
   const overlayPosition =
-    typeof record.overlayPosition === 'number' && Number.isFinite(record.overlayPosition)
+    sameLayout &&
+    typeof record.overlayPosition === 'number' &&
+    Number.isFinite(record.overlayPosition)
       ? clamp(record.overlayPosition, 0, 1)
       : DEFAULT_SETTINGS.overlayPosition;
+  const overlaySize =
+    typeof record.overlaySize === 'number' && Number.isFinite(record.overlaySize)
+      ? clampOverlaySize(record.overlaySize)
+      : DEFAULT_SETTINGS.overlaySize;
   const qualityId = isQualityId(record.qualityId) ? record.qualityId : DEFAULT_SETTINGS.qualityId;
   const holdMode = isHoldMode(record.holdMode) ? record.holdMode : DEFAULT_SETTINGS.holdMode;
   const pauseVideoWithScript =
@@ -124,6 +154,14 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     typeof record.showCenterGuide === 'boolean'
       ? record.showCenterGuide
       : DEFAULT_SETTINGS.showCenterGuide;
+  const showLevelLine =
+    typeof record.showLevelLine === 'boolean'
+      ? record.showLevelLine
+      : DEFAULT_SETTINGS.showLevelLine;
+  const remoteControl =
+    typeof record.remoteControl === 'boolean'
+      ? record.remoteControl
+      : DEFAULT_SETTINGS.remoteControl;
 
   const brightness =
     typeof record.brightness === 'number' && Number.isFinite(record.brightness)
@@ -145,6 +183,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     wpm,
     fontSize,
     overlayPosition,
+    overlaySize,
     qualityId,
     holdMode,
     pauseVideoWithScript,
@@ -152,9 +191,12 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     overlayOpacity,
     textColor,
     showCenterGuide,
+    showLevelLine,
+    remoteControl,
     brightness,
     zoom,
     lastRecordingId,
+    layoutVersion: LAYOUT_VERSION,
   };
 }
 

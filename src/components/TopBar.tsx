@@ -5,7 +5,6 @@ import type { RecordingStatus } from '../engine/recordingMachine';
 import { useElapsedSeconds } from '../hooks/useElapsedSeconds';
 import { colors, radii } from '../theme';
 import { formatDuration } from '../utils/format';
-import { IconButton, PillButton } from './IconButton';
 
 export interface TopBarProps {
   status: RecordingStatus;
@@ -14,11 +13,6 @@ export interface TopBarProps {
   /** True while the video file itself is paused; the timer freezes. */
   videoPaused?: boolean;
   reachedEnd: boolean;
-  qualityLabel: string;
-  /** True whenever the UI is locked (countdown, recording, saving). */
-  locked: boolean;
-  onOpenQuality: () => void;
-  onOpenSettings: () => void;
   /** Long-press on the status chip opens the hidden scroll diagnostics. */
   onOpenDiagnostics: () => void;
 }
@@ -52,8 +46,8 @@ function buildChip(
 }
 
 /**
- * Top overlay: live status chip (REC timer / paused / saving) plus settings
- * and quality on the right. Camera flip lives in the bottom panel. Empty
+ * Row under the script card: the live status chip (REC timer / paused /
+ * saving). Settings and the video quality live in the bottom panel. Empty
  * areas ignore touches so holding them still pauses scrolling.
  */
 export function TopBar({
@@ -62,10 +56,6 @@ export function TopBar({
   paused,
   videoPaused = false,
   reachedEnd,
-  qualityLabel,
-  locked,
-  onOpenQuality,
-  onOpenSettings,
   onOpenDiagnostics,
 }: TopBarProps) {
   const elapsed = useElapsedSeconds(startedAt, status === 'recording' && !videoPaused);
@@ -114,23 +104,6 @@ export function TopBar({
         ) : null}
       </View>
 
-      <View style={styles.actions} pointerEvents="box-none">
-        <PillButton
-          label={qualityLabel}
-          onPress={onOpenQuality}
-          accessibilityLabel={`Recording quality: ${qualityLabel}. Tap to change.`}
-          disabled={locked}
-          testID="quality-button"
-        />
-        <IconButton
-          name="settings-outline"
-          onPress={onOpenSettings}
-          accessibilityLabel="Settings"
-          disabled={locked}
-          testID="settings-button"
-          style={styles.settingsButton}
-        />
-      </View>
     </View>
   );
 }
@@ -190,12 +163,5 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.3,
     fontVariant: ['tabular-nums'],
-  },
-  actions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  settingsButton: {
-    marginLeft: 8,
   },
 });

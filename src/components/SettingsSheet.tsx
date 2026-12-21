@@ -21,7 +21,9 @@ import {
   formatBrightness,
 } from '../engine/cameraExposure';
 import { ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, formatZoom } from '../engine/cameraZoom';
-import { colors, radii, spacing } from '../theme';
+import type { QualityId, QualityPreset } from '../engine/quality';
+import { colors, greenTheme, radii, spacing } from '../theme';
+import { QualityOptions } from './QualityOptions';
 import { Sheet } from './Sheet';
 import { StepButton } from './StepButton';
 
@@ -45,6 +47,11 @@ export interface SettingsSheetProps {
   /** Centre line and face outline over the camera view. */
   showCenterGuide: boolean;
   onCenterGuideChange: (value: boolean) => void;
+  showLevelLine: boolean;
+  onLevelLineChange: (value: boolean) => void;
+  /** Bluetooth shutter remote / volume buttons control the app. */
+  remoteControl?: boolean;
+  onRemoteControlChange?: (value: boolean) => void;
   /** Camera brightness in exposure stops (EV). */
   brightness?: number;
   /** Change the brightness by a step (−/+ buttons). */
@@ -53,6 +60,12 @@ export interface SettingsSheetProps {
   zoom?: number;
   /** Change the zoom by a step (−/+ buttons). */
   onZoomStep?: (delta: number) => void;
+  /** Recording presets the active camera supports (Video quality section). */
+  qualityPresets?: readonly QualityPreset[];
+  qualityId?: QualityId;
+  /** Friendly name of the active camera, e.g. "Front Camera". */
+  cameraName?: string;
+  onQualityChange?: (id: QualityId) => void;
   onClose: () => void;
 }
 
@@ -125,7 +138,7 @@ function Divider() {
 function RowIcon({ name }: { name: IconName }) {
   return (
     <View style={styles.rowIcon}>
-      <Ionicons name={name} size={18} color={colors.text} />
+      <Ionicons name={name} size={18} color={greenTheme.icon} />
     </View>
   );
 }
@@ -254,7 +267,7 @@ function SwitchRow({
         disabled={disabled}
         onValueChange={onChange}
         accessibilityLabel={accessibilityLabel}
-        trackColor={{ false: 'rgba(255, 255, 255, 0.18)', true: colors.accent }}
+        trackColor={{ false: greenTheme.track, true: greenTheme.accent }}
         thumbColor={colors.text}
       />
     </Pressable>
@@ -283,7 +296,8 @@ const HOLD_OPTIONS: readonly HoldOption[] = [
 ];
 
 /**
- * App settings, in three plain groups:
+ * App settings, in four plain groups:
+ * - Video quality: the recording resolution / frame rate.
  * - Script look: how the text box looks (with a live preview).
  * - Camera: brightness, zoom and the face guide.
  * - Pausing: what holding the screen does, and whether the video pauses too.
@@ -305,10 +319,18 @@ export function SettingsSheet({
   onAppearanceCommit,
   showCenterGuide,
   onCenterGuideChange,
+  showLevelLine,
+  onLevelLineChange,
+  remoteControl = true,
+  onRemoteControlChange,
   brightness = BRIGHTNESS_DEFAULT,
   onBrightnessStep,
   zoom = ZOOM_DEFAULT,
   onZoomStep,
+  qualityPresets,
+  qualityId,
+  cameraName,
+  onQualityChange,
   onClose,
 }: SettingsSheetProps) {
   const pauseOn = videoPauseSupported && pauseVideoWithScript;
@@ -323,6 +345,7 @@ export function SettingsSheet({
       heightRatio={0.86}
       swipeFromBody={false}
       testID="settings-sheet"
+      sheetStyle={styles.sheet}
     >
       <ScrollView
         style={styles.scroll}
@@ -330,6 +353,19 @@ export function SettingsSheet({
         showsVerticalScrollIndicator={false}
         testID="settings-scroll"
       >
+        {/* ---------------------------------------------- Video quality */}
+        {qualityPresets && qualityId && onQualityChange ? (
+          <>
+            <SectionHeader title="Video quality" />
+            <QualityOptions
+              presets={qualityPresets}
+              selectedId={qualityId}
+              cameraName={cameraName}
+              onSelect={onQualityChange}
+            />
+          </>
+        ) : null}
+
         {/* ------------------------------------------------ Script look */}
         <SectionHeader title="Script look" />
         <Card>
@@ -428,6 +464,16 @@ export function SettingsSheet({
             testIDPrefix="center-guide"
             accessibilityLabel="Face centre guide"
           />
+          <Divider />
+          <SwitchRow
+            icon="remove-outline"
+            title="Level line"
+            subtitle="Shows how far the camera is tilted. Turns green when it's straight."
+            value={showLevelLine}
+            onChange={onLevelLineChange}
+            testIDPrefix="level-line"
+            accessibilityLabel="Camera level line"
+          />
         </Card>
 
         {/* ---------------------------------------------------- Pausing */}
@@ -475,6 +521,24 @@ export function SettingsSheet({
           />
         </Card>
 
+        {/* ----------------------------------------------------- Remote */}
+        {onRemoteControlChange ? (
+          <>
+            <SectionHeader title="Bluetooth remote" />
+            <Card>
+              <SwitchRow
+                icon="bluetooth-outline"
+                title="Use a shutter remote"
+                subtitle="Press: start or stop recording. Double press: restart the take without saving it. Hold: stop or resume the script (practice when not recording). The phone's volume buttons work the same way."
+                value={remoteControl}
+                onChange={onRemoteControlChange}
+                testIDPrefix="remote-control"
+                accessibilityLabel="Control the app with a Bluetooth shutter remote or the volume buttons"
+              />
+            </Card>
+          </>
+        ) : null}
+
         <Text style={styles.footnote}>Changes are saved automatically.</Text>
       </ScrollView>
     </Sheet>
@@ -482,6 +546,10 @@ export function SettingsSheet({
 }
 
 const styles = StyleSheet.create({
+  sheet: {
+    backgroundColor: greenTheme.sheet,
+    borderColor: greenTheme.sheetBorder,
+  },
   scroll: {
     flex: 1,
   },
@@ -492,7 +560,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.lg,
     marginBottom: spacing.sm,
     marginLeft: 4,
-    color: colors.textMuted,
+    color: greenTheme.heading,
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 1.1,
@@ -500,13 +568,15 @@ const styles = StyleSheet.create({
   },
   card: {
     borderRadius: radii.lg,
-    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    backgroundColor: greenTheme.card,
+    borderWidth: 1,
+    borderColor: greenTheme.cardBorder,
     overflow: 'hidden',
   },
   divider: {
     height: StyleSheet.hairlineWidth,
     marginLeft: 58,
-    backgroundColor: colors.borderStrong,
+    backgroundColor: greenTheme.divider,
   },
   row: {
     flexDirection: 'row',
@@ -522,7 +592,7 @@ const styles = StyleSheet.create({
     marginRight: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.09)',
+    backgroundColor: greenTheme.iconWell,
   },
   rowLabel: {
     flex: 1,
@@ -535,7 +605,7 @@ const styles = StyleSheet.create({
   },
   rowSubtitle: {
     marginTop: 2,
-    color: colors.textMuted,
+    color: greenTheme.textMuted,
     fontSize: 12.5,
     lineHeight: 17,
   },
@@ -549,7 +619,7 @@ const styles = StyleSheet.create({
     borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    backgroundColor: greenTheme.control,
   },
   stepValue: {
     width: 50,
@@ -574,7 +644,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     padding: 3,
     borderRadius: radii.md,
-    backgroundColor: 'rgba(0, 0, 0, 0.3)',
+    backgroundColor: greenTheme.well,
   },
   segment: {
     flex: 1,
@@ -584,10 +654,10 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   segmentSelected: {
-    backgroundColor: colors.accent,
+    backgroundColor: greenTheme.accentDeep,
   },
   segmentText: {
-    color: colors.textSecondary,
+    color: greenTheme.textSecondary,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -629,7 +699,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
   },
   swatchRingSelected: {
-    borderColor: colors.accent,
+    borderColor: greenTheme.accentBright,
   },
   swatch: {
     width: 32,
@@ -649,7 +719,7 @@ const styles = StyleSheet.create({
   footnote: {
     marginTop: spacing.lg,
     textAlign: 'center',
-    color: colors.textMuted,
+    color: greenTheme.textMuted,
     fontSize: 12,
   },
 });

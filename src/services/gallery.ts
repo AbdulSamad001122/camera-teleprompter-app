@@ -76,6 +76,18 @@ export async function saveRecordingToGallery(recordingPath: string): Promise<Gal
   return { fileName: fileNameFromPath(recordingPath), addedToAlbum, assetId };
 }
 
+/**
+ * Delete a recording that should never reach the gallery (a restarted take).
+ * Failures are logged, not thrown: the file is only temporary.
+ */
+export function discardRecordingFile(recordingPath: string): void {
+  try {
+    new File(toFileUri(recordingPath)).delete();
+  } catch (error) {
+    console.warn('[gallery] Could not remove the discarded recording.', error);
+  }
+}
+
 /** True when the id can be shown and opened directly (an Android media URI). */
 export function isContentUri(assetId: string | null | undefined): assetId is string {
   return typeof assetId === 'string' && assetId.startsWith('content://');

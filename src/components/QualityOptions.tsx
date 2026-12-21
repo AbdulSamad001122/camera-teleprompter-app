@@ -2,31 +2,23 @@ import { Ionicons } from '@expo/vector-icons';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { QualityId, QualityPreset } from '../engine/quality';
-import { colors, radii, spacing } from '../theme';
-import { Sheet } from './Sheet';
-
-export interface QualitySheetProps {
-  visible: boolean;
+import { colors, greenTheme, radii, spacing } from '../theme';
+export interface QualityOptionsProps {
   /** Presets supported by the currently active camera. */
   presets: readonly QualityPreset[];
   selectedId: QualityId;
   /** Friendly name of the active camera, e.g. "Front Camera". */
   cameraName?: string;
   onSelect: (id: QualityId) => void;
-  onClose: () => void;
 }
 
-/** Bottom sheet listing the recording presets the active camera supports. */
-export function QualitySheet({
-  visible,
-  presets,
-  selectedId,
-  cameraName,
-  onSelect,
-  onClose,
-}: QualitySheetProps) {
+/**
+ * The recording presets the active camera supports, as a pick-one list. Shown
+ * in the Settings page; the choice is saved straight away.
+ */
+export function QualityOptions({ presets, selectedId, cameraName, onSelect }: QualityOptionsProps) {
   return (
-    <Sheet visible={visible} title="Recording quality" onClose={onClose} testID="quality-sheet">
+    <View testID="quality-options">
       <Text style={styles.intro}>
         {cameraName ? `Available on ${cameraName}:` : 'Available on this camera:'}
       </Text>
@@ -56,7 +48,7 @@ export function QualitySheet({
               <Ionicons
                 name={selected ? 'checkmark-circle' : 'ellipse-outline'}
                 size={24}
-                color={selected ? colors.accent : colors.textMuted}
+                color={selected ? greenTheme.accentBright : greenTheme.textMuted}
               />
             </Pressable>
           );
@@ -67,13 +59,13 @@ export function QualitySheet({
         Only modes reported by the active camera are shown. If a mode isn’t listed, switch cameras or use
         1080p at 30 fps, which is always supported. Higher modes need more storage and battery.
       </Text>
-    </Sheet>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   intro: {
-    color: colors.textSecondary,
+    color: greenTheme.textSecondary,
     fontSize: 13.5,
     fontWeight: '600',
     marginBottom: spacing.md,
@@ -89,15 +81,15 @@ const styles = StyleSheet.create({
     paddingRight: spacing.md,
     borderRadius: radii.lg,
     borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderColor: greenTheme.cardBorder,
+    backgroundColor: greenTheme.card,
   },
   optionSpaced: {
     marginTop: spacing.sm,
   },
   optionSelected: {
-    borderColor: 'rgba(255, 74, 94, 0.65)',
-    backgroundColor: colors.accentSoft,
+    borderColor: greenTheme.accentBorder,
+    backgroundColor: greenTheme.accentSoft,
   },
   optionPressed: {
     opacity: 0.8,
@@ -114,13 +106,13 @@ const styles = StyleSheet.create({
   },
   optionDescription: {
     marginTop: 3,
-    color: colors.textSecondary,
+    color: greenTheme.textSecondary,
     fontSize: 13,
     fontWeight: '500',
     lineHeight: 18,
   },
   note: {
-    color: colors.textMuted,
+    color: greenTheme.textMuted,
     fontSize: 12.5,
     lineHeight: 18,
   },

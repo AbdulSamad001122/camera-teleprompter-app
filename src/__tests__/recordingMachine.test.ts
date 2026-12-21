@@ -156,6 +156,26 @@ describe('recordingReducer', () => {
   });
 });
 
+describe('restart', () => {
+  it('goes from recording straight back to a fresh countdown', () => {
+    const recording = { status: 'recording' as const, countdown: null, startedAt: 1000 };
+    expect(recordingReducer(recording, { type: 'RESTART' })).toEqual({
+      status: 'countdown',
+      countdown: 3,
+      startedAt: null,
+    });
+    expect(recordingReducer(recording, { type: 'RESTART', seconds: 5 }).countdown).toBe(5);
+  });
+
+  it('is ignored outside a recording', () => {
+    expect(recordingReducer(initialRecordingState, { type: 'RESTART' })).toBe(
+      initialRecordingState,
+    );
+    const stopping = { status: 'stopping' as const, countdown: null, startedAt: 1000 };
+    expect(recordingReducer(stopping, { type: 'RESTART' })).toBe(stopping);
+  });
+});
+
 describe('status helpers', () => {
   it('locks the controls in every non-idle state', () => {
     expect(isRecordingLocked('idle')).toBe(false);

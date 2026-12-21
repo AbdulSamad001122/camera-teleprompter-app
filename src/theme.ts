@@ -33,6 +33,34 @@ export const colors = {
   textHalo: 'rgba(0, 0, 0, 0.75)',
 } as const;
 
+/**
+ * Dark green look for the Settings page, built around the app icon's green
+ * (#15803D).
+ */
+export const greenTheme = {
+  sheet: '#08160F',
+  sheetBorder: 'rgba(74, 222, 128, 0.16)',
+  card: '#0F2419',
+  cardBorder: 'rgba(74, 222, 128, 0.10)',
+  divider: 'rgba(134, 239, 172, 0.14)',
+  iconWell: 'rgba(34, 197, 94, 0.16)',
+  icon: '#86EFAC',
+  /** Section headings. */
+  heading: '#4ADE80',
+  /** Switches "on", selected options. */
+  accent: '#16A34A',
+  /** The app icon's green: selected segment fill. */
+  accentDeep: '#15803D',
+  accentBright: '#22C55E',
+  accentSoft: 'rgba(34, 197, 94, 0.14)',
+  accentBorder: 'rgba(74, 222, 128, 0.55)',
+  control: 'rgba(134, 239, 172, 0.10)',
+  track: 'rgba(134, 239, 172, 0.16)',
+  well: 'rgba(0, 0, 0, 0.28)',
+  textMuted: 'rgba(220, 252, 231, 0.55)',
+  textSecondary: 'rgba(220, 252, 231, 0.78)',
+} as const;
+
 export const spacing = {
   xs: 4,
   sm: 8,

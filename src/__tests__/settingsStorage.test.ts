@@ -18,6 +18,7 @@ describe('sanitizeSettings', () => {
       wpm: 150,
       fontSize: 40,
       overlayPosition: 0.3,
+      overlaySize: 0.5,
       qualityId: '4k30',
       holdMode: 'holdToScroll',
       pauseVideoWithScript: false,
@@ -25,9 +26,12 @@ describe('sanitizeSettings', () => {
       overlayOpacity: 0.4,
       textColor: '#FFE066',
       showCenterGuide: false,
+      showLevelLine: false,
+      remoteControl: false,
       brightness: 1.5,
       zoom: 1.6,
       lastRecordingId: 'content://media/external/video/media/7',
+      layoutVersion: 2,
     };
     expect(sanitizeSettings(input)).toEqual(input);
   });
@@ -57,6 +61,8 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ overlayOpacity: -2 }).overlayOpacity).toBe(0);
     expect(DEFAULT_SETTINGS.showCenterGuide).toBe(true);
     expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
+    expect(DEFAULT_SETTINGS.showLevelLine).toBe(true);
+    expect(sanitizeSettings({ showLevelLine: 'no' }).showLevelLine).toBe(true);
     expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
     expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();
   });
@@ -122,11 +128,35 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ wpm: Number.NaN }).wpm).toBe(DEFAULT_SETTINGS.wpm);
     expect(sanitizeSettings({ fontSize: 2 }).fontSize).toBe(22);
     expect(sanitizeSettings({ fontSize: 400 }).fontSize).toBe(60);
-    expect(sanitizeSettings({ overlayPosition: -3 }).overlayPosition).toBe(0);
-    expect(sanitizeSettings({ overlayPosition: 4 }).overlayPosition).toBe(1);
-    expect(sanitizeSettings({ overlayPosition: Number.POSITIVE_INFINITY }).overlayPosition).toBe(
-      DEFAULT_SETTINGS.overlayPosition,
+    expect(sanitizeSettings({ overlayPosition: -3, layoutVersion: 2 }).overlayPosition).toBe(0);
+    expect(sanitizeSettings({ overlayPosition: 4, layoutVersion: 2 }).overlayPosition).toBe(1);
+    expect(
+      sanitizeSettings({ overlayPosition: Number.POSITIVE_INFINITY, layoutVersion: 2 })
+        .overlayPosition,
+    ).toBe(DEFAULT_SETTINGS.overlayPosition);
+  });
+
+  it('keeps a saved card size within range and defaults a missing one', () => {
+    expect(sanitizeSettings({}).overlaySize).toBe(DEFAULT_SETTINGS.overlaySize);
+    expect(sanitizeSettings({ overlaySize: 'big' }).overlaySize).toBe(
+      DEFAULT_SETTINGS.overlaySize,
     );
+    expect(sanitizeSettings({ overlaySize: Number.NaN }).overlaySize).toBe(
+      DEFAULT_SETTINGS.overlaySize,
+    );
+    expect(sanitizeSettings({ overlaySize: 0.6 }).overlaySize).toBe(0.6);
+    expect(sanitizeSettings({ overlaySize: 0 }).overlaySize).toBe(0.1);
+    expect(sanitizeSettings({ overlaySize: 3 }).overlaySize).toBe(1);
+  });
+
+  it('moves a card position saved under the old layout back to the top', () => {
+    // Saved before the card moved under the status bar: no layoutVersion.
+    expect(sanitizeSettings({ overlayPosition: 0.1 })).toEqual(
+      expect.objectContaining({ overlayPosition: 0, layoutVersion: 2 }),
+    );
+    expect(sanitizeSettings({ overlayPosition: 0.6, layoutVersion: 1 }).overlayPosition).toBe(0);
+    // A position chosen in the current layout is kept.
+    expect(sanitizeSettings({ overlayPosition: 0.6, layoutVersion: 2 }).overlayPosition).toBe(0.6);
   });
 
   it('accepts known quality ids and rejects unknown ones', () => {

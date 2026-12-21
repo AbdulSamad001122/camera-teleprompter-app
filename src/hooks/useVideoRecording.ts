@@ -7,7 +7,11 @@ import {
   recordingReducer,
   type RecordingStatus,
 } from '../engine/recordingMachine';
-import { saveRecordingToGallery, type GallerySaveResult } from '../services/gallery';
+import {
+  discardRecordingFile,
+  saveRecordingToGallery,
+  type GallerySaveResult,
+} from '../services/gallery';
 import { hapticImpact, hapticSelection, hapticSuccess } from '../utils/haptics';
 
 export interface VideoRecordingCallbacks {
@@ -28,6 +32,11 @@ export interface VideoRecordingController {
   /** Stop the active take; ignored unless actually recording. */
   stop: () => void;
   /**
+   * Throw the active take away (never saved to the gallery) and count down
+   * 3-2-1 to a fresh one. Ignored unless actually recording.
+   */
+  restart: () => void;
+  /**
    * Pause or resume the video file itself (same file, paused part is left
    * out). Idempotent and safe to call on every render; ignored unless a take
    * is recording.
@@ -47,6 +56,11 @@ export const MIN_RECORDED_BEFORE_PAUSE_MS = 1000;
  * pause anyway after this long, since the recorder is running by then.
  */
 export const NATIVE_START_GRACE_MS = 2000;
+/**
+ * Longest a restarted take waits for the discarded recorder to finish before
+ * starting the new one anyway (it normally finishes within the countdown).
+ */
+export const DISCARD_WAIT_MS = 4000;
 
 /**
  * VisionCamera can pause a recording on Android. On iOS the standard movie
@@ -85,6 +99,13 @@ export function useVideoRecording(
   const startingRef = useRef(false);
   const stopRequestedRef = useRef(false);
   const mountedRef = useRef(true);
+  // A restarted take: which attempt is being thrown away, and how to finish
+  // it once its recorder reports the file (or fails).
+  const discardRef = useRef<{ attempt: number; finish: (filePath?: string) => void } | null>(
+    null,
+  );
+  // Resolves once the discarded recorder is done, so the next one can start.
+  const pendingDiscardRef = useRef<Promise<void> | null>(null);
 
   // Video pause state: what the screen wants vs. what the recorder is in.
   const [videoPaused, setVideoPausedState] = useState(false);
@@ -307,18 +328,29 @@ export function useVideoRecording(
     dispatch({ type: 'BEGIN_START' });
 
     try {
+      // After a restart, the discarded recorder must finish before the
+      // camera can record again.
+      const pendingDiscard = pendingDiscardRef.current;
+      if (pendingDiscard) {
+        await pendingDiscard;
+        if (!mountedRef.current || attempt !== attemptRef.current) return;
+      }
       const recorder = await output.createRecorder({});
       if (!mountedRef.current || attempt !== attemptRef.current) return;
       recorderRef.current = recorder;
 
       const startPromise = recorder.startRecording(
         (filePath) => {
-          if (attempt === attemptRef.current) {
+          if (discardRef.current?.attempt === attempt) {
+            discardRef.current.finish(filePath);
+          } else if (attempt === attemptRef.current) {
             void finalizeTake(filePath, attempt);
           }
         },
         (error) => {
-          if (attempt === attemptRef.current) {
+          if (discardRef.current?.attempt === attempt) {
+            discardRef.current.finish();
+          } else if (attempt === attemptRef.current) {
             failTake('Recording failed unexpectedly. Please try again.', error);
           }
         },
@@ -391,6 +423,51 @@ export function useVideoRecording(
     });
   }, [failTake]);
 
+  const restart = useCallback(() => {
+    if (stateRef.current.status !== 'recording' || stopRequestedRef.current) return;
+    const recorder = recorderRef.current;
+    if (!recorder) return;
+
+    // Detach the current take: its file is deleted when it arrives, and the
+    // new take (a fresh attempt) waits for it before recording.
+    const discardedAttempt = attemptRef.current;
+    let resolveDone: () => void = () => {};
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+    let settled = false;
+    const finish = (filePath?: string) => {
+      if (filePath) discardRecordingFile(filePath);
+      if (discardRef.current?.attempt === discardedAttempt) discardRef.current = null;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      if (pendingDiscardRef.current === done) pendingDiscardRef.current = null;
+      resolveDone();
+    };
+    // Never let a recorder that does not report back block the next take.
+    const timeout = setTimeout(() => {
+      if (__DEV__) console.log('[recording] discarded take did not report back; continuing');
+      settled = true;
+      if (pendingDiscardRef.current === done) pendingDiscardRef.current = null;
+      resolveDone();
+    }, DISCARD_WAIT_MS);
+    discardRef.current = { attempt: discardedAttempt, finish };
+    pendingDiscardRef.current = done;
+
+    recorderRef.current = null;
+    attemptRef.current += 1;
+    stopRequestedRef.current = false;
+    dispatch({ type: 'RESTART' });
+    hapticImpact('medium');
+    void Promise.resolve()
+      .then(() => recorder.stopRecording())
+      .catch((error: unknown) => {
+        console.warn('[recording] Could not stop the discarded take cleanly.', error);
+        finish();
+      });
+  }, []);
+
   return {
     status: state.status,
     countdown: state.countdown,
@@ -398,6 +475,7 @@ export function useVideoRecording(
     start,
     cancel,
     stop,
+    restart,
     setVideoPaused,
     videoPaused,
   };

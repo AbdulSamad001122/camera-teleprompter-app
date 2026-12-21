@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useKeepAwake } from 'expo-keep-awake';
+import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -11,6 +12,7 @@ import {
 
 import { clampBrightness } from '../engine/cameraExposure';
 import { clampZoom } from '../engine/cameraZoom';
+import { clampOverlaySize } from '../engine/overlayLayout';
 import { CameraStage } from '../components/CameraStage';
 import { ControlBar } from '../components/ControlBar';
 import { CountdownOverlay } from '../components/CountdownOverlay';
@@ -18,7 +20,6 @@ import { FontSizeSheet } from '../components/FontSizeSheet';
 import { CenterGuide } from '../components/CenterGuide';
 import { HoldLayer } from '../components/HoldLayer';
 import { PermissionScreen } from '../components/PermissionScreen';
-import { QualitySheet } from '../components/QualitySheet';
 import { ScriptDiagnosticsModal } from '../components/ScriptDiagnosticsModal';
 import { ScriptEditorModal } from '../components/ScriptEditorModal';
 import { SettingsSheet } from '../components/SettingsSheet';
@@ -36,6 +37,8 @@ import { isRecordingLocked } from '../engine/recordingMachine';
 import { clamp, clampFontSize, clampWpm, countWords } from '../engine/scrollEngine';
 import { useAppIsActive } from '../hooks/useAppIsActive';
 import { useCameraVideoOutput } from '../hooks/useCameraVideoOutput';
+import { remoteKeysSupported } from '../../modules/remote-keys';
+import { useRemoteControl } from '../hooks/useRemoteControl';
 import { useSettings } from '../hooks/useSettings';
 import { useVideoRecording, VIDEO_PAUSE_SUPPORTED } from '../hooks/useVideoRecording';
 import {
@@ -43,13 +46,27 @@ import {
   openRecordingInGallery,
   type GallerySaveResult,
 } from '../services/gallery';
-import { getScrollDiagnostics, updateScrollDiagnostics } from '../services/scrollDiagnostics';
+import { readScrollDiagnosticsNow, updateScrollDiagnostics } from '../services/scrollDiagnostics';
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 
 const TOAST_VISIBLE_MS = 3200;
 const DEVICE_WAIT_MS = 6000;
+/**
+ * Gap (px) between the top edge of the screen and the script card. The status
+ * bar is hidden on this screen, so the card sits just below the edge, as close
+ * to the front camera as it can get.
+ */
+const STAGE_TOP_GAP = 2;
+/**
+ * With nothing happening for this long (no touch, remote press, take or
+ * practice), the camera sleeps and the screen may lock: an idle camera on a
+ * tripod is the biggest drain on battery and the main source of heat.
+ */
+export const CAMERA_IDLE_SLEEP_MS = 3 * 60 * 1000;
+/** After a remote restart, extra clicks don't cancel the new countdown. */
+const REMOTE_RESTART_GRACE_MS = 2000;
 
 type CameraFacing = 'front' | 'back';
 
@@ -58,11 +75,18 @@ type CameraFacing = 'front' | 'back';
  * the teleprompter scroll, and the recording lifecycle, then composes the
  * overlay UI on top of the full-screen camera preview.
  */
-export function TeleprompterScreen() {
+/** Keeps the screen on while mounted (the camera screen, unless asleep). */
+function KeepScreenOn() {
   // The cleanup runs as the app closes, when Android may already have no activity;
   // without this the release call rejects with "current activity is no longer available".
   useKeepAwake(undefined, { suppressDeactivateWarnings: true });
+  return null;
+}
+
+export function TeleprompterScreen() {
   const insets = useSafeAreaInsets();
+  // Bottom of the quality / settings row under the script card (stage px).
+  const [footerBottom, setFooterBottom] = useState<number | null>(null);
   const appIsActive = useAppIsActive();
 
   const { settings, hydrated, updateSettings, saveSettingsNow } = useSettings();
@@ -217,7 +241,7 @@ export function TeleprompterScreen() {
     [showToast],
   );
 
-  const { status, countdown, startedAt, start, stop, cancel, setVideoPaused, videoPaused } =
+  const { status, countdown, startedAt, start, stop, restart, cancel, setVideoPaused, videoPaused } =
     useVideoRecording(videoOutput, {
       onSaved: handleSaved,
       onError: handleRecordingError,
@@ -255,10 +279,21 @@ export function TeleprompterScreen() {
   // Tap-to-pause from the overlay button: stays paused until tapped again.
   // Works alongside the hold gesture; either one freezes the scroll.
   const [scriptPaused, setScriptPaused] = useState(false);
+  // Practice: outside a take the same button scrolls the script without
+  // recording, so a read-through can be rehearsed.
+  const [practicing, setPracticing] = useState(false);
   const handleTogglePause = useCallback(() => {
-    setScriptPaused((current) => !current);
+    if (status === 'recording') setScriptPaused((current) => !current);
+    else if (status === 'idle') setPracticing((current) => !current);
+    else return;
     hapticSelection();
-  }, []);
+  }, [status]);
+
+  // Practice ends when a take begins; the take starts from the first line.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status !== 'idle') setPracticing(false);
+  }, [status]);
 
   // A pause toggled in one take must never carry over into the next one.
   useEffect(() => {
@@ -267,21 +302,32 @@ export function TeleprompterScreen() {
   }, [status]);
 
   const handleScrollFinished = useCallback(() => {
-    showToast('End of script — still recording', 'info');
-  }, [showToast]);
+    if (status === 'recording') showToast('End of script — still recording', 'info');
+    // A practice run that reaches the last line stops; play starts it over.
+    else setPracticing(false);
+  }, [showToast, status]);
 
   // The hold gesture can be reversed in Settings: by default holding stops
   // the script; in "hold to scroll" mode the script only moves while held.
   // After the last line has scrolled past there is nothing left to hold for,
   // so "hold to scroll" no longer counts letting go as a pause (the closing
   // words keep recording and the end-of-script badge shows).
-  const holdStopsScript =
-    settings.holdMode === 'holdToScroll' ? !isHolding && !reachedEnd : isHolding;
-  const paused = isRecording && (holdStopsScript || scriptPaused);
+  // In "hold to scroll" mode a remote hold stands in for a finger on the
+  // screen (the phone is usually out of reach): the script scrolls until the
+  // remote is held again.
+  const [remoteScrolling, setRemoteScrolling] = useState(false);
+  const holdToScroll = settings.holdMode === 'holdToScroll';
+  const holdStopsScript = holdToScroll
+    ? !(isHolding || remoteScrolling) && !reachedEnd
+    : isHolding;
+  // Holding pauses a practice run the same way it pauses a take.
+  const paused = isRecording
+    ? holdStopsScript || scriptPaused
+    : practicing && status === 'idle' && holdStopsScript;
 
   // Optionally pause the video file together with the script, so the take
   // leaves out the stopped parts. Resumes when the script resumes.
-  const pauseVideo = paused && settings.pauseVideoWithScript;
+  const pauseVideo = isRecording && paused && settings.pauseVideoWithScript;
   useEffect(() => {
     setVideoPaused(pauseVideo);
   }, [pauseVideo, setVideoPaused]);
@@ -293,7 +339,6 @@ export function TeleprompterScreen() {
   // ------------------------------------------------------------------ sheets
   const [scriptOpen, setScriptOpen] = useState(false);
   const [fontSizeOpen, setFontSizeOpen] = useState(false);
-  const [qualityOpen, setQualityOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const openSettingsSheet = useCallback(() => setSettingsOpen(true), []);
   const closeSettingsSheet = useCallback(() => setSettingsOpen(false), []);
@@ -302,12 +347,10 @@ export function TeleprompterScreen() {
   const closeScript = useCallback(() => setScriptOpen(false), []);
   const openFontSize = useCallback(() => setFontSizeOpen(true), []);
   const closeFontSize = useCallback(() => setFontSizeOpen(false), []);
-  const openQuality = useCallback(() => setQualityOpen(true), []);
-  const closeQuality = useCallback(() => setQualityOpen(false), []);
   const openDiagnostics = useCallback(() => {
     // One line per explicit diagnostic open, so an automated device run or a
     // logcat capture can read the numbers without relying on screenshots.
-    console.warn(`[scroll-diag] ${JSON.stringify(getScrollDiagnostics())}`);
+    console.warn(`[scroll-diag] ${JSON.stringify(readScrollDiagnosticsNow())}`);
     setDiagnosticsOpen(true);
   }, []);
   const closeDiagnostics = useCallback(() => setDiagnosticsOpen(false), []);
@@ -332,6 +375,14 @@ export function TeleprompterScreen() {
     (overlayPosition: number) => updateSettings({ overlayPosition: clamp(overlayPosition, 0, 1) }),
     [updateSettings],
   );
+  const handleOverlaySizeChange = useCallback(
+    (overlaySize: number, overlayPosition: number) =>
+      updateSettings({
+        overlaySize: clampOverlaySize(overlaySize),
+        overlayPosition: clamp(overlayPosition, 0, 1),
+      }),
+    [updateSettings],
+  );
   const handleSaveScript = useCallback(
     (script: string) => {
       updateSettings({ script });
@@ -342,7 +393,6 @@ export function TeleprompterScreen() {
   const handleSelectQuality = useCallback(
     (qualityId: QualityId) => {
       updateSettings({ qualityId });
-      setQualityOpen(false);
       hapticSelection();
     },
     [updateSettings],
@@ -366,6 +416,14 @@ export function TeleprompterScreen() {
   const handleCenterGuideChange = useCallback(
     (showCenterGuide: boolean) => {
       updateSettings({ showCenterGuide });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handleLevelLineChange = useCallback(
+    (showLevelLine: boolean) => {
+      updateSettings({ showLevelLine });
       void saveSettingsNow();
       hapticSelection();
     },
@@ -424,10 +482,164 @@ export function TeleprompterScreen() {
       // A stale hold flag from an earlier idle touch must never pause a new take.
       setIsHolding(false);
       setScriptPaused(false);
+      setPracticing(false);
       setTakePreset(resolvedPreset);
       start();
     }
   }, [status, start, stop, resolvedPreset]);
+
+  // Throws the take away (never saved) and counts down to a new one from the
+  // first line, keeping the same quality.
+  const handleRestartPress = useCallback(() => {
+    if (status !== 'recording') return;
+    setIsHolding(false);
+    setScriptPaused(false);
+    restart();
+    showToast('Take discarded — starting again', 'info');
+  }, [status, restart, showToast]);
+
+  // ------------------------------------------------------------------ Bluetooth remote
+  // A shutter remote (or the volume buttons): press = record / stop (cancels
+  // a countdown); double press = throw the take away and start again; hold =
+  // stop / resume the script, or practice when idle. A short message confirms
+  // each action, since the phone may be out of reach.
+  // When the remote last restarted a take. Clicking again "to make sure"
+  // must not cancel the new countdown: the old take is already gone.
+  const remoteRestartAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const handleRemotePress = useCallback(() => {
+    if (status === 'idle' || status === 'recording') handleRecordPress();
+    else if (status === 'countdown') {
+      if (Date.now() - remoteRestartAtRef.current < REMOTE_RESTART_GRACE_MS) return;
+      cancel();
+    }
+  }, [status, handleRecordPress, cancel]);
+  // Restart only means something mid-take. During a countdown a double is
+  // ignored (most likely a repeat of the restart); otherwise it acts as a press.
+  const handleRemoteDoublePress = useCallback(() => {
+    if (status === 'recording') {
+      remoteRestartAtRef.current = Date.now();
+      handleRestartPress();
+    } else if (status !== 'countdown') handleRemotePress();
+  }, [status, handleRestartPress, handleRemotePress]);
+  const handleRemoteHold = useCallback(() => {
+    if (status === 'recording') {
+      if (holdToScroll) {
+        // Stands in for holding the screen: scroll until held again.
+        const next = !remoteScrolling;
+        setRemoteScrolling(next);
+        // The tap-to-pause button would keep it stopped; clear it on resume.
+        if (next) setScriptPaused(false);
+        showToast(next ? 'Script scrolling — hold again to stop' : 'Script stopped', 'info');
+      } else {
+        showToast(scriptPaused ? 'Script resumed' : 'Script stopped — hold again to resume', 'info');
+        handleTogglePause();
+      }
+      hapticSelection();
+    } else if (status === 'idle' && hasScript) {
+      const next = !practicing;
+      if (holdToScroll) setRemoteScrolling(next);
+      showToast(next ? 'Practice started — not recording' : 'Practice stopped', 'info');
+      handleTogglePause();
+    }
+  }, [
+    status,
+    holdToScroll,
+    remoteScrolling,
+    scriptPaused,
+    practicing,
+    hasScript,
+    handleTogglePause,
+    showToast,
+  ]);
+  // A remote-started scroll never carries into another take or practice run.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setRemoteScrolling(false);
+  }, [status, holdToScroll]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!practicing && status === 'idle') setRemoteScrolling(false);
+  }, [practicing, status]);
+  const anySheetOpen = scriptOpen || fontSizeOpen || settingsOpen || diagnosticsOpen;
+
+  // ------------------------------------------------------------------ camera sleep
+  const [cameraSleeping, setCameraSleeping] = useState(false);
+  // Only counts on the live camera screen itself: never while the app is in
+  // the background (gallery, system settings) or on the permission screens,
+  // so you never come back to a camera that is already asleep.
+  const canSleep =
+    appIsActive &&
+    hydrated &&
+    cameraGranted &&
+    device != null &&
+    status === 'idle' &&
+    !practicing &&
+    !anySheetOpen;
+  const canSleepRef = useRef(canSleep);
+  const sleepTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Restart the idle countdown. Refs only: called on every touch, so it must
+  // not re-render the screen.
+  const noteActivity = useCallback(() => {
+    if (sleepTimerRef.current !== null) clearTimeout(sleepTimerRef.current);
+    sleepTimerRef.current = null;
+    if (!canSleepRef.current) return;
+    sleepTimerRef.current = setTimeout(() => {
+      sleepTimerRef.current = null;
+      if (canSleepRef.current) setCameraSleeping(true);
+    }, CAMERA_IDLE_SLEEP_MS);
+  }, []);
+  const wakeCamera = useCallback(() => {
+    setCameraSleeping(false);
+    noteActivity();
+  }, [noteActivity]);
+  useEffect(() => {
+    canSleepRef.current = canSleep;
+    noteActivity();
+  }, [canSleep, noteActivity]);
+  useEffect(
+    () => () => {
+      if (sleepTimerRef.current !== null) clearTimeout(sleepTimerRef.current);
+    },
+    [],
+  );
+  // While the camera sleeps, any remote press only wakes it.
+  const onRemotePress = useCallback(() => {
+    if (cameraSleeping) return wakeCamera();
+    noteActivity();
+    handleRemotePress();
+  }, [cameraSleeping, wakeCamera, noteActivity, handleRemotePress]);
+  const onRemoteDoublePress = useCallback(() => {
+    if (cameraSleeping) return wakeCamera();
+    noteActivity();
+    handleRemoteDoublePress();
+  }, [cameraSleeping, wakeCamera, noteActivity, handleRemoteDoublePress]);
+  const onRemoteHold = useCallback(() => {
+    if (cameraSleeping) return wakeCamera();
+    noteActivity();
+    handleRemoteHold();
+  }, [cameraSleeping, wakeCamera, noteActivity, handleRemoteHold]);
+  useRemoteControl({
+    // Only on the camera screen itself: never on the permission or
+    // "no camera" screens, where a press must not start a take.
+    enabled:
+      hydrated &&
+      cameraGranted &&
+      device != null &&
+      settings.remoteControl &&
+      appIsActive &&
+      !anySheetOpen,
+    onPress: onRemotePress,
+    onDoublePress: onRemoteDoublePress,
+    onHold: onRemoteHold,
+  });
+  const handleRemoteControlChange = useCallback(
+    (remoteControl: boolean) => {
+      updateSettings({ remoteControl });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
 
   // ------------------------------------------------------------------ render states
   if (!hydrated) {
@@ -487,20 +699,31 @@ export function TeleprompterScreen() {
   }
 
   return (
-    <View style={styles.root}>
+    <View style={styles.root} onTouchStart={noteActivity} testID="camera-sleep-touch-root">
+      {cameraSleeping ? null : <KeepScreenOn />}
       <CameraStage
         device={device}
         videoOutput={videoOutput}
         fps={preset.fps}
         mirrored={isMirrored}
-        isActive={appIsActive}
+        // Off while asleep, and behind the script editor (it hides the preview).
+        isActive={appIsActive && !cameraSleeping && !(scriptOpen && status === 'idle')}
         brightness={settings.brightness}
         zoom={settings.zoom}
         lowNoise={preset.id !== '4k30'}
         onError={handleCameraError}
       />
 
-      {settings.showCenterGuide ? <CenterGuide /> : null}
+      {/* Hidden so the script card can reach the top edge, by the lens. */}
+      <StatusBar hidden />
+
+      {settings.showCenterGuide || settings.showLevelLine ? (
+        <CenterGuide
+          showFace={settings.showCenterGuide}
+          showLevel={settings.showLevelLine}
+          levelActive={appIsActive && !cameraSleeping}
+        />
+      ) : null}
 
       {appIsActive ? <HoldLayer onHoldChange={handleHoldChange} /> : null}
 
@@ -508,38 +731,42 @@ export function TeleprompterScreen() {
         pointerEvents="box-none"
         style={[
           styles.ui,
-          { paddingTop: insets.top + 6, paddingBottom: Math.max(insets.bottom, 10) },
+          { paddingTop: STAGE_TOP_GAP, paddingBottom: Math.max(insets.bottom, 10) },
         ]}
       >
-        <TopBar
-          status={status}
-          startedAt={startedAt}
-          paused={paused}
-          videoPaused={videoPaused}
-          reachedEnd={reachedEnd}
-          qualityLabel={preset.label}
-          locked={locked}
-          onOpenQuality={openQuality}
-          onOpenSettings={openSettingsSheet}
-          onOpenDiagnostics={openDiagnostics}
-        />
-
         <TeleprompterStage
           script={settings.script}
           fontSize={settings.fontSize}
           wpm={settings.wpm}
           position={settings.overlayPosition}
           onPositionChange={handleOverlayPositionChange}
+          size={settings.overlaySize}
+          onSizeChange={handleOverlaySizeChange}
           dragEnabled={!locked}
           paused={paused}
           scriptPaused={scriptPaused}
           onTogglePause={handleTogglePause}
           recording={isRecording}
+          practicing={practicing}
+          showPlayButton={status === 'idle' || isRecording}
           preparing={status === 'countdown' || status === 'starting'}
           onReachedEndChange={setReachedEnd}
           onScrollFinished={handleScrollFinished}
           palette={overlayColors}
           onHoldChange={handleHoldChange}
+          onFooterBottomChange={setFooterBottom}
+          footer={
+            // The status chip sits under the script card so the script
+            // itself can be right under the camera lens.
+            <TopBar
+              status={status}
+              startedAt={startedAt}
+              paused={paused}
+              videoPaused={videoPaused}
+              reachedEnd={reachedEnd}
+              onOpenDiagnostics={openDiagnostics}
+            />
+          }
         />
 
         <ControlBar
@@ -559,6 +786,8 @@ export function TeleprompterScreen() {
           hasScript={hasScript}
           recordDisabled={!appIsActive}
           onRecordPress={handleRecordPress}
+          onRestartPress={handleRestartPress}
+          onOpenSettings={openSettingsSheet}
           micPermissionMissing={micMissing}
           onEnableMic={openSettings}
           lastRecordingId={settings.lastRecordingId}
@@ -568,7 +797,14 @@ export function TeleprompterScreen() {
         />
       </View>
 
-      <Toast toast={toast} topOffset={insets.top + 56} />
+      <Toast
+        toast={toast}
+        // Just under the quality / settings row, so a toast never covers
+        // the script card at the top.
+        topOffset={
+          footerBottom === null ? insets.top + 56 : STAGE_TOP_GAP + footerBottom + 8
+        }
+      />
 
       <CountdownOverlay status={status} countdown={countdown} onCancel={cancel} />
 
@@ -586,14 +822,6 @@ export function TeleprompterScreen() {
         onCommit={handleSettingsCommit}
         onClose={closeFontSize}
       />
-      <QualitySheet
-        visible={qualityOpen}
-        presets={availablePresets}
-        selectedId={preset.id}
-        cameraName={device.localizedName}
-        onSelect={handleSelectQuality}
-        onClose={closeQuality}
-      />
       <SettingsSheet
         visible={settingsOpen}
         holdMode={settings.holdMode}
@@ -610,13 +838,39 @@ export function TeleprompterScreen() {
         onAppearanceCommit={handleSettingsCommit}
         showCenterGuide={settings.showCenterGuide}
         onCenterGuideChange={handleCenterGuideChange}
+        showLevelLine={settings.showLevelLine}
+        onLevelLineChange={handleLevelLineChange}
+        remoteControl={settings.remoteControl}
+        onRemoteControlChange={remoteKeysSupported ? handleRemoteControlChange : undefined}
         brightness={settings.brightness}
         onBrightnessStep={handleBrightnessStep}
         zoom={settings.zoom}
         onZoomStep={handleZoomStep}
+        qualityPresets={availablePresets}
+        qualityId={preset.id}
+        cameraName={device.localizedName}
+        onQualityChange={handleSelectQuality}
         onClose={closeSettingsSheet}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />
+
+      {cameraSleeping ? (
+        <Pressable
+          testID="camera-sleep-overlay"
+          style={styles.sleepOverlay}
+          onPress={wakeCamera}
+          accessibilityRole="button"
+          accessibilityLabel="Camera paused to save battery. Tap to turn it back on."
+        >
+          <Ionicons name="moon-outline" size={40} color={colors.text} />
+          <Text style={styles.sleepTitle}>Camera paused to save battery</Text>
+          <Text style={styles.sleepHint}>
+            {settings.remoteControl && remoteKeysSupported
+              ? 'Tap anywhere or press the remote to continue'
+              : 'Tap anywhere to continue'}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -625,6 +879,29 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.background,
+  },
+  sleepOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(5, 6, 9, 0.94)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 32,
+  },
+  sleepTitle: {
+    color: colors.text,
+    fontSize: 18,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  sleepHint: {
+    color: 'rgba(255, 255, 255, 0.65)',
+    fontSize: 14,
+    textAlign: 'center',
   },
   ui: {
     ...StyleSheet.absoluteFill,

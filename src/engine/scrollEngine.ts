@@ -26,7 +26,7 @@ export const LINE_HEIGHT_RATIO = 1.36;
  * Kept small on purpose: every pixel spent on padding is a pixel that cannot
  * show script text, and a teleprompter needs several lines of look-ahead.
  */
-export const TOP_PADDING_RATIO = 0.08;
+export const TOP_PADDING_RATIO = 0.02;
 export const BOTTOM_PADDING_RATIO = 0.26;
 
 /**

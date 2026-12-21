@@ -2,7 +2,8 @@
  * Explicit state machine for a recording take:
  *
  *   idle -> countdown -> starting -> recording -> stopping -> saving -> idle
- *              |                       |
+ *              |   ^                   |
+ *              |   +---- restart ------+   (take discarded, not saved)
  *              +--- cancel ----------->+--- failure ---> idle
  *
  * Every transition is guarded, so late native callbacks or double taps can
@@ -30,6 +31,8 @@ export type RecordingAction =
   /** Move the start time forward by a paused span so the timer skips it. */
   | { type: 'SHIFT_START'; by: number }
   | { type: 'STOP' }
+  /** Throw the current take away and count down to a new one. */
+  | { type: 'RESTART'; seconds?: number }
   | { type: 'FINALIZE' }
   | { type: 'FINISHED' }
   | { type: 'FAILED' };
@@ -70,6 +73,11 @@ export function recordingReducer(state: RecordingState, action: RecordingAction)
     case 'STOP': {
       if (state.status !== 'recording') return state;
       return { ...state, status: 'stopping' };
+    }
+    case 'RESTART': {
+      if (state.status !== 'recording') return state;
+      const seconds = action.seconds ?? COUNTDOWN_SECONDS;
+      return { status: 'countdown', countdown: Math.max(0, Math.floor(seconds)), startedAt: null };
     }
     case 'FINALIZE': {
       if (state.status !== 'stopping') return state;

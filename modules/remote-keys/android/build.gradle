@@ -1,0 +1,20 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.remotekeys'
+version = '1.0.0'
+
+expoModule {
+  // Lives in this app's modules/ folder; never published.
+  canBePublished false
+}
+
+android {
+  namespace "expo.modules.remotekeys"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}

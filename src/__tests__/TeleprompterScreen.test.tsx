@@ -16,7 +16,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
 import { SCRIPT_HOLD_DELAY_MS } from '../components/ScriptOverlay';
 import { computeOverlayHeight } from '../components/TeleprompterStage';
-import { TeleprompterScreen } from '../screens/TeleprompterScreen';
+import { CAMERA_IDLE_SLEEP_MS, TeleprompterScreen } from '../screens/TeleprompterScreen';
 import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
 
 // ---------------------------------------------------------------------------
@@ -78,6 +78,40 @@ const mockUseMicrophonePermission = jest.fn();
 const mockCreateVideoOutput = jest.fn();
 const mockCreateRecorder = jest.fn();
 const mockSaveToGallery = jest.fn();
+type MockRemoteListener = (event: {
+  action: 'down' | 'up';
+  keyCode: number;
+  repeatCount: number;
+}) => void;
+let mockRemoteListener: MockRemoteListener | null = null;
+const mockSetRemoteKeysEnabled = jest.fn();
+jest.mock('../../modules/remote-keys', () => ({
+  remoteKeysSupported: true,
+  setRemoteKeysEnabled: (value: boolean) => mockSetRemoteKeysEnabled(value),
+  addRemoteKeyListener: (listener: MockRemoteListener) => {
+    mockRemoteListener = listener;
+    return () => {
+      if (mockRemoteListener === listener) mockRemoteListener = null;
+    };
+  },
+}));
+const mockDiscardRecording = jest.fn();
+type MockAccelListener = (reading: { x: number; y: number; z: number }) => void;
+let mockAccelListener: MockAccelListener | null = null;
+jest.mock('expo-sensors', () => ({
+  Accelerometer: {
+    isAvailableAsync: () => Promise.resolve(true),
+    setUpdateInterval: jest.fn(),
+    addListener: (listener: MockAccelListener) => {
+      mockAccelListener = listener;
+      return {
+        remove: () => {
+          if (mockAccelListener === listener) mockAccelListener = null;
+        },
+      };
+    },
+  },
+}));
 
 jest.mock('react-native-vision-camera', () => {
   const ReactLib = require('react');
@@ -111,6 +145,7 @@ jest.mock('../services/gallery', () => ({
   ...jest.requireActual('../services/gallery'),
   GALLERY_ALBUM_NAME: 'TeleprompterCam',
   saveRecordingToGallery: (...args: unknown[]) => mockSaveToGallery(...args),
+  discardRecordingFile: (...args: unknown[]) => mockDiscardRecording(...args),
 }));
 
 // ---------------------------------------------------------------------------
@@ -272,6 +307,17 @@ async function pressRecordAndWaitForCountdownEnd(): Promise<void> {
   await advance(1000);
 }
 
+/** Opens Settings, reads which video quality is selected, and closes it. */
+async function selectedQualityId(): Promise<string | undefined> {
+  await fireEvent.press(screen.getByTestId('settings-button'));
+  const selected = screen
+    .getAllByTestId(/^quality-option-/)
+    .find((option) => (option.props.accessibilityState as { selected?: boolean })?.selected);
+  await fireEvent.press(screen.getByTestId('settings-sheet-close'));
+  await advance(500);
+  return (selected?.props.testID as string | undefined)?.replace('quality-option-', '');
+}
+
 let recorder: FakeRecorder;
 
 beforeEach(async () => {
@@ -397,19 +443,19 @@ describe('camera, mirroring and quality', () => {
       fileType: 'mp4',
     });
 
-    expect(screen.getByTestId('quality-button')).toHaveTextContent('1080p');
+    await expect(selectedQualityId()).resolves.toBe('1080p30');
     expect(screen.getByTestId('script-empty-state')).toBeOnTheScreen();
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
       'Add a script, then record with a 3-second countdown',
     );
   });
 
-  it('offers only the presets the front camera supports', async () => {
+  it('offers only the presets the front camera supports, inside Settings', async () => {
     await renderMainScreen();
 
-    await fireEvent.press(screen.getByTestId('quality-button'));
+    await fireEvent.press(screen.getByTestId('settings-button'));
 
-    expect(screen.getByTestId('quality-sheet')).toBeOnTheScreen();
+    expect(within(screen.getByTestId('settings-sheet')).getByTestId('quality-options')).toBeOnTheScreen();
     expect(screen.getByTestId('quality-option-1080p30')).toBeOnTheScreen();
     expect(screen.queryByTestId('quality-option-1080p60')).toBeNull();
     expect(screen.queryByTestId('quality-option-4k30')).toBeNull();
@@ -425,13 +471,17 @@ describe('camera, mirroring and quality', () => {
     expect(mockCameraProps!.mirrorMode).toBe('off');
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
-    await fireEvent.press(screen.getByTestId('quality-button'));
+    await fireEvent.press(screen.getByTestId('settings-button'));
     expect(screen.getByText('Available on Back Camera:')).toBeOnTheScreen();
     expect(screen.getByTestId('quality-option-1080p60')).toBeOnTheScreen();
     expect(screen.getByTestId('quality-option-4k30')).toBeOnTheScreen();
 
     await fireEvent.press(screen.getByTestId('quality-option-1080p60'));
-    expect(screen.queryByTestId('quality-sheet')).toBeNull();
+    // Choosing a quality keeps Settings open and marks the new choice.
+    expect(screen.getByTestId('settings-sheet')).toBeOnTheScreen();
+    expect(screen.getByTestId('quality-option-1080p60').props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: true }),
+    );
     expect(mockCameraProps!.constraints).toEqual([{ fps: 60 }, { binned: true }]);
     expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -441,7 +491,6 @@ describe('camera, mirroring and quality', () => {
       }),
     );
 
-    await fireEvent.press(screen.getByTestId('quality-button'));
     await fireEvent.press(screen.getByTestId('quality-option-4k30'));
     // 4K skips the binned low-noise mode so it keeps full resolution.
     expect(mockCameraProps!.constraints).toEqual([]);
@@ -452,7 +501,9 @@ describe('camera, mirroring and quality', () => {
         enableHigherResolutionCodecs: true,
       }),
     );
-    expect(screen.getByTestId('quality-button')).toHaveTextContent('4K');
+    await fireEvent.press(screen.getByTestId('settings-sheet-close'));
+    await advance(500);
+    await expect(selectedQualityId()).resolves.toBe('4k30');
   });
 
   it('falls back to the back camera when no front camera exists', async () => {
@@ -500,7 +551,7 @@ describe('camera, mirroring and quality', () => {
     );
 
     // The front camera cannot do 4K, so the default 1080p preset is used.
-    expect(screen.getByTestId('quality-button')).toHaveTextContent('1080p');
+    await expect(selectedQualityId()).resolves.toBe('1080p30');
     expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         targetResolution: { width: 1080, height: 1920 },
@@ -510,7 +561,7 @@ describe('camera, mirroring and quality', () => {
 
     // Flipping to the back camera unlocks the stored 4K preference.
     await fireEvent.press(screen.getByTestId('flip-camera-button'));
-    expect(screen.getByTestId('quality-button')).toHaveTextContent('4K');
+    await expect(selectedQualityId()).resolves.toBe('4k30');
     expect(mockCreateVideoOutput).toHaveBeenLastCalledWith(
       expect.objectContaining({
         targetResolution: { width: 2160, height: 3840 },
@@ -649,7 +700,7 @@ describe('recording', () => {
     // font size stay adjustable (A−/A+ replace the Aa and Script buttons).
     expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
     expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
-    expect(screen.getByTestId('quality-button')).toBeDisabled();
+    expect(screen.getByTestId('settings-button')).toBeDisabled();
     expect(screen.getByTestId('flip-camera-button')).toBeDisabled();
     expect(screen.queryByTestId('script-button')).toBeNull();
     expect(screen.queryByTestId('font-size-button')).toBeNull();
@@ -675,7 +726,7 @@ describe('recording', () => {
     expect(screen.getByTestId('status-chip')).toHaveTextContent('REC 0:00');
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
     expect(screen.getByTestId('record-button')).toBeEnabled();
-    expect(screen.getByTestId('quality-button')).toBeDisabled();
+    expect(screen.getByTestId('settings-button')).toBeDisabled();
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
       'Hold to pause · or tap ❚❚ on the script to stop it',
     );
@@ -715,7 +766,7 @@ describe('recording', () => {
     expect(screen.getByTestId('toast')).toHaveTextContent('Saved to TeleprompterCam');
     expect(screen.queryByTestId('status-chip')).toBeNull();
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
-    expect(screen.getByTestId('quality-button')).toBeEnabled();
+    expect(screen.getByTestId('settings-button')).toBeEnabled();
     expect(screen.getByTestId('flip-camera-button')).toBeEnabled();
     expect(screen.getByTestId('script-button')).toBeEnabled();
     expect(screen.getByTestId('control-hint')).toHaveTextContent(
@@ -734,7 +785,7 @@ describe('recording', () => {
     await fireEvent.press(screen.getByTestId('countdown-overlay'));
     expect(screen.queryByTestId('countdown-overlay')).toBeNull();
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
-    expect(screen.getByTestId('quality-button')).toBeEnabled();
+    expect(screen.getByTestId('settings-button')).toBeEnabled();
 
     for (let second = 0; second < 5; second += 1) {
       await advance(1000);
@@ -781,7 +832,7 @@ describe('recording', () => {
       'Recording failed unexpectedly. Please try again.',
     );
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
-    expect(screen.getByTestId('quality-button')).toBeEnabled();
+    expect(screen.getByTestId('settings-button')).toBeEnabled();
     expect(mockSaveToGallery).not.toHaveBeenCalled();
   });
 
@@ -819,20 +870,23 @@ describe('computeOverlayHeight', () => {
     expect(computeOverlayHeight(-100)).toBe(0);
   });
 
-  it('shows several lines of look-ahead on a typical stage', () => {
-    expect(computeOverlayHeight(560)).toBe(308);
-    expect(computeOverlayHeight(460)).toBe(253);
+  it('starts as a short card on a typical stage', () => {
+    expect(computeOverlayHeight(560)).toBe(213);
+    expect(computeOverlayHeight(460)).toBe(175);
   });
 
-  it('keeps a comfortable minimum on short stages and never exceeds the stage', () => {
-    expect(computeOverlayHeight(300)).toBe(220);
+  it('keeps a few lines on short stages and never exceeds the stage', () => {
+    expect(computeOverlayHeight(300)).toBe(120);
     expect(computeOverlayHeight(100)).toBe(100);
     expect(computeOverlayHeight(16)).toBe(16);
   });
 
-  it('caps the overlay height on tall stages', () => {
-    expect(computeOverlayHeight(800)).toBe(420);
-    expect(computeOverlayHeight(2000)).toBe(420);
+  it('follows the saved size, within the minimum and the stage', () => {
+    expect(computeOverlayHeight(560, 0.5)).toBe(280);
+    expect(computeOverlayHeight(560, 1)).toBe(560);
+    expect(computeOverlayHeight(560, 4)).toBe(560);
+    expect(computeOverlayHeight(560, 0.01)).toBe(120);
+    expect(computeOverlayHeight(2000, 0.5)).toBe(1000);
   });
 });
 
@@ -899,17 +953,28 @@ describe('touch controls', () => {
     const shouldClaim = handle.props.onStartShouldSetResponder as () => boolean;
     expect(shouldClaim()).toBe(true);
 
-    // Stage 560px tall -> overlay 308px, so the draggable range is 252px.
-    // Dragging 126px down places the overlay exactly halfway.
+    // Stage 560px tall, minus 50px for the top bar row under the card ->
+    // 510px for the card, which defaults to 194px, so the draggable range is
+    // 316px. Dragging 158px down places the overlay exactly halfway.
     await fireEvent(handle, 'responderGrant', { nativeEvent: { pageY: 200 } });
-    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 326 } });
-    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 326 } });
+    await fireEvent(handle, 'responderMove', { nativeEvent: { pageY: 358 } });
+    await fireEvent(handle, 'responderRelease', { nativeEvent: { pageY: 358 } });
 
     await advance(300);
     const saved = JSON.parse(
       (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
     ) as Record<string, unknown>;
     expect(saved.overlayPosition).toBeCloseTo(0.5, 5);
+
+    // The status row sits right under the card and follows it; settings
+    // moved to the bottom-right of the controls.
+    const footer = screen.getByTestId('stage-footer');
+    expect(within(footer).queryByTestId('settings-button')).toBeNull();
+    expect(screen.getByTestId('settings-button')).toBeOnTheScreen();
+    expect(StyleSheet.flatten(footer.props.style as StyleProp<ViewStyle>)?.top).toBeCloseTo(
+      158 + 194 + 6,
+      5,
+    );
 
     // Dragging beyond the stage clamps to the bottom (position 1).
     await fireEvent(handle, 'responderGrant', { nativeEvent: { pageY: 100 } });
@@ -920,6 +985,84 @@ describe('touch controls', () => {
       (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
     ) as Record<string, unknown>;
     expect(clamped.overlayPosition).toBe(1);
+  });
+
+  it('resizes the card from its bottom edge, keeps its top edge and saves the size', async () => {
+    await seedSettings({ script: 'Resize me', overlayPosition: 0.5, layoutVersion: 2 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await advance(300);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+
+    const overlayTop = () =>
+      (
+        StyleSheet.flatten(screen.getByTestId('script-overlay').props.style as StyleProp<ViewStyle>)
+          ?.transform as { translateY: number }[]
+      )[0].translateY;
+    const overlayHeight = () =>
+      StyleSheet.flatten(screen.getByTestId('script-overlay').props.style as StyleProp<ViewStyle>)
+        ?.height;
+    const lastSaved = () =>
+      JSON.parse(
+        (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
+      ) as Record<string, number>;
+
+    // 510px for the card: 194px tall by default, halfway down at 158px.
+    expect(overlayHeight()).toBe(194);
+    expect(overlayTop()).toBe(158);
+
+    const grip = screen.getByTestId('overlay-resize-handle');
+    expect((grip.props.onStartShouldSetResponder as () => boolean)()).toBe(true);
+
+    // Drag the bottom edge 50px down: taller, same top edge.
+    await fireEvent(grip, 'responderGrant', { nativeEvent: { pageY: 400 } });
+    await fireEvent(grip, 'responderMove', { nativeEvent: { pageY: 450 } });
+    expect(overlayHeight()).toBe(244);
+    expect(overlayTop()).toBe(158);
+    await fireEvent(grip, 'responderRelease', { nativeEvent: { pageY: 450 } });
+    await advance(300);
+
+    expect(overlayHeight()).toBe(244);
+    expect(overlayTop()).toBeCloseTo(158, 5);
+    expect(lastSaved().overlaySize).toBeCloseTo(244 / 510, 5);
+    expect(lastSaved().overlayPosition).toBeCloseTo(158 / (510 - 244), 5);
+    const footer = screen.getByTestId('stage-footer');
+    expect(StyleSheet.flatten(footer.props.style as StyleProp<ViewStyle>)?.top).toBeCloseTo(
+      158 + 244 + 6,
+      5,
+    );
+
+    // It cannot grow past the bottom of the space or shrink below a few lines.
+    await fireEvent(grip, 'responderGrant', { nativeEvent: { pageY: 400 } });
+    await fireEvent(grip, 'responderMove', { nativeEvent: { pageY: 5000 } });
+    expect(overlayHeight()).toBe(510 - 158);
+    await fireEvent(grip, 'responderMove', { nativeEvent: { pageY: -5000 } });
+    expect(overlayHeight()).toBe(120);
+    await fireEvent(grip, 'responderRelease', { nativeEvent: { pageY: -5000 } });
+    await advance(300);
+    expect(lastSaved().overlaySize).toBeCloseTo(120 / 510, 5);
+    expect(overlayTop()).toBeCloseTo(158, 5);
+  });
+
+  it('keeps the saved card height after a restart', async () => {
+    await seedSettings({ script: 'Tall card', overlayPosition: 0, overlaySize: 0.5 });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    expect(
+      StyleSheet.flatten(screen.getByTestId('script-overlay').props.style as StyleProp<ViewStyle>)
+        ?.height,
+    ).toBe(255);
+  });
+
+  it('locks the overlay resize grip while a take is in progress', async () => {
+    await seedSettings({ script: 'Locked while recording' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+
+    const grip = screen.getByTestId('overlay-resize-handle');
+    expect((grip.props.onStartShouldSetResponder as () => boolean)()).toBe(false);
+    expect(grip.props.pointerEvents).toBe('none');
   });
 
   it('locks the overlay drag handle while a take is in progress', async () => {
@@ -1088,10 +1231,10 @@ describe('scrolling during a take', () => {
     await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
       nativeEvent: { layout: { x: 0, y: 0, width: 330, height: 257 } },
     });
-    // 169 === 257 - round(257*0.08) - round(257*0.26): the signature of text
+    // 185 === 257 - round(257*0.02) - round(257*0.26): the signature of text
     // constrained to the viewport inner height on device.
     await fireEvent(screen.getByTestId('script-text'), 'layout', {
-      nativeEvent: { layout: { x: 0, y: 0, width: 290, height: 169 } },
+      nativeEvent: { layout: { x: 0, y: 0, width: 290, height: 185 } },
     });
 
     await pressRecordAndWaitForCountdownEnd();
@@ -1127,7 +1270,7 @@ describe('scrolling during a take', () => {
       'status recording · recording true',
     );
     expect(screen.getByTestId('diag-scroll')).toHaveTextContent(/offset [1-9]/);
-    expect(screen.getByTestId('diag-scroll')).toHaveTextContent(/\/ 1202 px/);
+    expect(screen.getByTestId('diag-scroll')).toHaveTextContent(/\/ 1184 px/);
 
     await fireEvent.press(screen.getByTestId('diagnostics-close'));
     expect(screen.queryByTestId('scroll-diagnostics')).toBeNull();
@@ -1175,9 +1318,12 @@ describe('adjusting a take while recording', () => {
     >;
   }
 
-  it('shows the pause button only during a take and toggles the script until tapped again', async () => {
+  it('turns the play button into the take pause button and toggles the script until tapped again', async () => {
     await renderMeasuredScript();
-    expect(screen.queryByTestId('script-pause-button')).toBeNull();
+    // Outside a take the same button offers a practice scroll.
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+      'Practice script',
+    );
 
     await pressRecordAndWaitForCountdownEnd();
     await advance(1000);
@@ -1231,7 +1377,9 @@ describe('adjusting a take while recording', () => {
     await act(async () => {
       recorder.finish('/cache/take-1.mp4');
     });
-    expect(screen.queryByTestId('script-pause-button')).toBeNull();
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+      'Practice script',
+    );
 
     recorder = createFakeRecorder();
     mockCreateRecorder.mockReturnValue(recorder);
@@ -1240,6 +1388,121 @@ describe('adjusting a take while recording', () => {
     expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe('Pause script');
     await advance(500);
     expect(offsetNow()).toBeLessThan(0);
+  });
+
+  it('restarts a take: discards it, counts down 3-2-1 and records again from the top', async () => {
+    await renderMeasuredScript();
+    expect(screen.queryByTestId('restart-button')).toBeNull();
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(1000);
+    expect(offsetNow()).toBeLessThan(0);
+
+    const next = createFakeRecorder();
+    mockCreateRecorder.mockReturnValue(next);
+    await fireEvent.press(screen.getByTestId('restart-button'));
+
+    // Straight back to the countdown, with the script at its first line.
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Take discarded — starting again')).toBeOnTheScreen();
+    expect(screen.queryByTestId('restart-button')).toBeNull();
+
+    // The thrown-away take never reaches the gallery.
+    await act(async () => {
+      recorder.finish('/cache/bad-take.mp4');
+    });
+    expect(mockSaveToGallery).not.toHaveBeenCalled();
+    expect(mockDiscardRecording).toHaveBeenCalledWith('/cache/bad-take.mp4');
+
+    await advance(1000);
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('2')).toBeOnTheScreen();
+    await advance(1000);
+    await advance(1000);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(next.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe('Pause script');
+    expect(screen.getByTestId('restart-button')).toBeOnTheScreen();
+    await advance(500);
+    expect(offsetNow()).toBeLessThan(0);
+    expect(mockSaveToGallery).not.toHaveBeenCalled();
+  });
+
+  it('practices the script without recording: play, pause, hold and resume', async () => {
+    await renderMeasuredScript();
+    const button = () => screen.getByTestId('script-pause-button');
+
+    // Idle and untouched: the script stays put.
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(0, 5);
+
+    await fireEvent.press(button());
+    expect(button().props.accessibilityLabel).toBe('Pause practice');
+    await advance(1000);
+    const moved = offsetNow();
+    expect(moved).toBeLessThan(0);
+    expect(recorder.startRecording).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('rec-indicator')).toBeNull();
+
+    // Holding the screen pauses practice like it pauses a take.
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderGrant');
+    const held = offsetNow();
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(held, 3);
+    await fireEvent(screen.getByTestId('hold-layer'), 'responderRelease');
+    await advance(500);
+    expect(offsetNow()).toBeLessThan(held);
+
+    // Pause keeps the place; play continues from it.
+    await fireEvent.press(button());
+    expect(button().props.accessibilityLabel).toBe('Practice script');
+    const stopped = offsetNow();
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(stopped, 3);
+    await fireEvent.press(button());
+    await advance(200);
+    expect(offsetNow()).toBeLessThan(stopped);
+    expect(offsetNow()).toBeGreaterThan(stopped - 50);
+    expect(recorder.startRecording).not.toHaveBeenCalled();
+  });
+
+  it('stops practice at the end, plays it again from the top, and records from the top', async () => {
+    await renderMeasuredScript();
+    const button = () => screen.getByTestId('script-pause-button');
+    await fireEvent.press(button());
+    await advance(500);
+
+    // Drag the script to its last line: practice ends there.
+    const viewport = screen.getByTestId('script-viewport');
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 500 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 480 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: -5000 } });
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: -5000 } });
+    expect(button().props.accessibilityLabel).toBe('Practice script');
+    const end = offsetNow();
+    expect(end).toBeLessThan(-500);
+    // Reaching the end of a practice run is not announced as a take ending.
+    expect(screen.queryByText(/still recording/)).toBeNull();
+    await advance(1000);
+    expect(offsetNow()).toBeCloseTo(end, 3);
+
+    // Play again starts over from the first line.
+    await fireEvent.press(button());
+    await advance(200);
+    expect(offsetNow()).toBeGreaterThan(-50);
+    expect(offsetNow()).toBeLessThan(0);
+
+    // Recording ends practice and the take starts from the first line.
+    await advance(1000);
+    expect(offsetNow()).toBeLessThan(-10);
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(button().props.accessibilityLabel).toBe('Pause script');
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
   });
 
   it('changes font size with A−/A+ during a take, updates the script, and saves it', async () => {
@@ -1958,6 +2221,98 @@ describe('leaving the app and hand-scroll edge cases', () => {
 // Face centre guide
 // ---------------------------------------------------------------------------
 
+describe('battery saving', () => {
+  it('puts the camera to sleep after a while with nothing happening, and wakes it on a tap', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    expect(mockCameraProps!.isActive).toBe(true);
+
+    // A touch restarts the idle countdown.
+    await advance(CAMERA_IDLE_SLEEP_MS - 1000);
+    await fireEvent(screen.getByTestId('camera-sleep-touch-root'), 'touchStart');
+    await advance(2000);
+    expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
+    expect(mockCameraProps!.isActive).toBe(true);
+
+    await advance(CAMERA_IDLE_SLEEP_MS);
+    expect(screen.getByTestId('camera-sleep-overlay')).toBeOnTheScreen();
+    expect(mockCameraProps!.isActive).toBe(false);
+
+    await fireEvent.press(screen.getByTestId('camera-sleep-overlay'));
+    expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
+    expect(mockCameraProps!.isActive).toBe(true);
+  });
+
+  it('never sleeps during a take, and a remote press only wakes it', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(CAMERA_IDLE_SLEEP_MS * 2);
+    expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => {
+      recorder.finish('/cache/take.mp4');
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+
+    await advance(CAMERA_IDLE_SLEEP_MS + 1000);
+    expect(screen.getByTestId('camera-sleep-overlay')).toBeOnTheScreen();
+    const startsBefore = recorder.startRecording.mock.calls.length;
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: 24, repeatCount: 0 });
+      mockRemoteListener?.({ action: 'up', keyCode: 24, repeatCount: 0 });
+    });
+    await advance(400);
+    expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    await advance(4000);
+    expect(recorder.startRecording.mock.calls.length).toBe(startsBefore);
+  });
+
+  it('does not count time spent outside the app, so you come back to a live camera', async () => {
+    const spy = jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation(() => ({ remove: jest.fn() }) as never);
+    const send = (next: 'active' | 'background') => {
+      for (const call of spy.mock.calls) {
+        if (call[0] === 'change') (call[1] as (state: string) => void)(next);
+      }
+    };
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    await advance(CAMERA_IDLE_SLEEP_MS - 1000);
+    await act(async () => send('background'));
+    await advance(CAMERA_IDLE_SLEEP_MS * 2);
+    await act(async () => send('active'));
+    await advance(1000);
+    expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
+    expect(mockCameraProps!.isActive).toBe(true);
+    // A fresh countdown starts on return.
+    await advance(CAMERA_IDLE_SLEEP_MS);
+    expect(screen.getByTestId('camera-sleep-overlay')).toBeOnTheScreen();
+    // Not restored: jest-expo's own AppState mock would then return no
+    // subscription and break later tests (see the app-state tests below).
+    spy.mockClear();
+  });
+
+  it('pauses the camera while the script editor covers it', async () => {
+    await renderMainScreen();
+    expect(mockCameraProps!.isActive).toBe(true);
+    await fireEvent.press(screen.getByTestId('script-button'));
+    expect(mockCameraProps!.isActive).toBe(false);
+  });
+
+  it('shows a steady ring while recording instead of an endless animation', async () => {
+    await seedSettings({ script: 'Hello there' });
+    await renderMainScreen();
+    expect(screen.queryByTestId('record-ring')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await pressRecordAndWaitForCountdownEnd();
+    expect(screen.getByTestId('record-ring')).toBeOnTheScreen();
+  });
+});
+
 describe('face centre guide', () => {
   it('shows a centred line and face outline by default, during a take too', async () => {
     await seedSettings({ script: 'Hello there' });
@@ -1990,6 +2345,75 @@ describe('face centre guide', () => {
     await act(async () => {});
     expect(screen.getByTestId('center-guide')).toBeOnTheScreen();
     expect(lastStored().showCenterGuide).toBe(true);
+  });
+
+  it('draws a level line that follows the tilt and turns green when straight', async () => {
+    await renderMainScreen();
+    await waitFor(() => expect(mockAccelListener).not.toBeNull());
+    // Nothing until the sensor reports.
+    expect(screen.queryByTestId('level-line')).toBeNull();
+
+    // Android reading for a phone turned 10° clockwise (smoothing settles).
+    const tilt = (degrees: number) => {
+      const r = (degrees * Math.PI) / 180;
+      return { x: -Math.sin(r), y: Math.cos(r), z: 0 };
+    };
+    await act(async () => {
+      for (let i = 0; i < 60; i += 1) mockAccelListener?.(tilt(10));
+    });
+    const lineStyle = () =>
+      StyleSheet.flatten(screen.getByTestId('level-line').props.style as StyleProp<ViewStyle>) as {
+        transform: { rotate: string }[];
+        backgroundColor: string;
+      };
+    // The horizon turns the other way to the phone.
+    expect(parseFloat(lineStyle().transform[0].rotate)).toBeCloseTo(-10, 1);
+    expect(screen.getByTestId('level-label')).toHaveTextContent('10°');
+
+    await act(async () => {
+      for (let i = 0; i < 60; i += 1) mockAccelListener?.(tilt(0.4));
+    });
+    expect(lineStyle().transform[0].rotate).toBe('0deg');
+    expect(lineStyle().backgroundColor).toBe('#22C55E');
+    expect(screen.getByTestId('level-label')).toHaveTextContent('Level');
+
+    // Lying flat: no meaningful tilt, so no line.
+    await act(async () => {
+      mockAccelListener?.({ x: 0, y: 0.05, z: 1 });
+    });
+    expect(screen.queryByTestId('level-line')).toBeNull();
+  });
+
+  it('switches the level line on and off on its own, and saves the choice', async () => {
+    await renderMainScreen();
+    await waitFor(() => expect(mockAccelListener).not.toBeNull());
+    await act(async () => {
+      mockAccelListener?.({ x: 0, y: 1, z: 0 });
+    });
+    expect(screen.getByTestId('level-line')).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.getByTestId('level-line-switch').props.value).toBe(true);
+    (AsyncStorage.setItem as jest.Mock).mockClear();
+    await fireEvent(screen.getByTestId('level-line-switch'), 'valueChange', false);
+    await act(async () => {});
+    expect(screen.queryByTestId('level-line')).toBeNull();
+    // The sensor is no longer read.
+    expect(mockAccelListener).toBeNull();
+    expect(screen.getByTestId('center-guide')).toBeOnTheScreen();
+    expect(lastStored().showLevelLine).toBe(false);
+
+    // The level line works without the face guide too.
+    await fireEvent(screen.getByTestId('center-guide-switch'), 'valueChange', false);
+    await fireEvent(screen.getByTestId('level-line-switch'), 'valueChange', true);
+    await act(async () => {});
+    await waitFor(() => expect(mockAccelListener).not.toBeNull());
+    await act(async () => {
+      mockAccelListener?.({ x: 0, y: 1, z: 0 });
+    });
+    expect(screen.queryByTestId('center-guide')).toBeNull();
+    expect(screen.getByTestId('level-line')).toBeOnTheScreen();
+    expect(lastStored().showLevelLine).toBe(true);
   });
 
   it('stays hidden when it was turned off before', async () => {
@@ -2083,13 +2507,18 @@ describe('latest recording shortcut', () => {
     openURL.mockRestore();
   });
 
-  it('is shown from the saved id and locked during a take', async () => {
+  it('is shown from the saved id, locked in the countdown and swapped for restart while recording', async () => {
     await seedSettings({ script: 'Hello there', lastRecordingId: ASSET });
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
     expect(screen.getByTestId('last-recording-thumbnail')).toBeOnTheScreen();
-    await pressRecordAndWaitForCountdownEnd();
+    await fireEvent.press(screen.getByTestId('record-button'));
     expect(screen.getByTestId('last-recording-button')).toBeDisabled();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(screen.queryByTestId('last-recording-button')).toBeNull();
+    expect(screen.getByTestId('restart-button')).toBeOnTheScreen();
   });
 
   it('falls back to a play icon if the video can no longer be loaded', async () => {
@@ -2197,5 +2626,233 @@ describe('camera zoom', () => {
     mockUseCameraDevice.mockImplementation(() => backDevice);
     await renderMainScreen();
     expect(mockCameraProps!.constraints).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bluetooth shutter remote
+// ---------------------------------------------------------------------------
+
+describe('bluetooth remote', () => {
+  const VOLUME_UP = 24;
+
+  async function renderWithScript(extra: Record<string, unknown> = {}): Promise<void> {
+    await seedSettings({ script: 'Remote controlled script '.repeat(40), wpm: 120, ...extra });
+    await renderMainScreen();
+    await waitFor(() => expect(screen.getByTestId('script-text')).toBeOnTheScreen());
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await fireEvent(screen.getByTestId('script-text'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 320, height: 1400 } },
+    });
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  async function remoteClick(): Promise<void> {
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    // Past the double-press window, so it counts as one press.
+    await advance(400);
+  }
+
+  async function remoteDoubleClick(): Promise<void> {
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    await advance(150);
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+  }
+
+  async function remoteHold(): Promise<void> {
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    await advance(700);
+    await act(async () => {
+      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    await advance(300);
+  }
+
+  it('press starts a take with the countdown and press again stops and saves it', async () => {
+    await renderWithScript();
+    expect(mockRemoteListener).not.toBeNull();
+    expect(mockSetRemoteKeysEnabled).toHaveBeenLastCalledWith(true);
+
+    await remoteClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+
+    await remoteClick();
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('press during the countdown cancels it', async () => {
+    await renderWithScript();
+    await remoteClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await remoteClick();
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    await advance(3000);
+    expect(recorder.startRecording).not.toHaveBeenCalled();
+  });
+
+  it('double press during a take throws it away and counts down to a new one', async () => {
+    await renderWithScript();
+    await remoteClick();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+
+    const next = createFakeRecorder();
+    mockCreateRecorder.mockReturnValue(next);
+    await remoteDoubleClick();
+    expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
+    expect(screen.getByText('Take discarded — starting again')).toBeOnTheScreen();
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      recorder.finish('/cache/remote-bad-take.mp4');
+    });
+    expect(mockSaveToGallery).not.toHaveBeenCalled();
+    expect(mockDiscardRecording).toHaveBeenCalledWith('/cache/remote-bad-take.mp4');
+
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(next.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+  });
+
+  it('extra clicks right after a remote restart do not cancel the new countdown', async () => {
+    await renderWithScript();
+    await remoteClick();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    mockCreateRecorder.mockReturnValue(createFakeRecorder());
+    await remoteDoubleClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    // A third click, then a second double "to make sure".
+    await advance(150);
+    await remoteClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await remoteDoubleClick();
+    await advance(400);
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+  });
+
+  it('double press when not recording just starts a take', async () => {
+    await renderWithScript();
+    await remoteDoubleClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(mockDiscardRecording).not.toHaveBeenCalled();
+  });
+
+  it('hold stops the script during a take and hold again resumes it', async () => {
+    await renderWithScript();
+    await pressRecordAndWaitForCountdownEnd();
+
+    await remoteHold();
+    expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped — hold again to resume');
+    // A hold is not a press: the take keeps recording.
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+
+    await remoteHold();
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script resumed');
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+  });
+
+  it('hold when not recording starts and stops a practice scroll', async () => {
+    await renderWithScript();
+    await remoteHold();
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+      'Pause practice',
+    );
+    expect(screen.getByTestId('toast')).toHaveTextContent('Practice started — not recording');
+    expect(recorder.startRecording).not.toHaveBeenCalled();
+
+    await remoteHold();
+    expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+      'Practice script',
+    );
+  });
+
+  it('lets the keys work normally while Settings is open or the remote is switched off', async () => {
+    await renderWithScript();
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(mockRemoteListener).toBeNull();
+    expect(mockSetRemoteKeysEnabled).toHaveBeenLastCalledWith(false);
+
+    await fireEvent(screen.getByTestId('remote-control-switch'), 'valueChange', false);
+    await act(async () => {});
+    expect(
+      JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string).remoteControl,
+    ).toBe(false);
+    await fireEvent.press(screen.getByTestId('settings-sheet-close'));
+    await advance(500);
+    expect(mockRemoteListener).toBeNull();
+
+    await remoteClick();
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+  });
+
+  it('in hold-to-scroll mode a hold scrolls the script until held again', async () => {
+    await renderWithScript({ holdMode: 'holdToScroll' });
+    await pressRecordAndWaitForCountdownEnd();
+    const offset = () =>
+      (
+        StyleSheet.flatten(
+          screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+        ) as { transform?: { translateY?: number }[] }
+      ).transform?.[0]?.translateY ?? 0;
+
+    // Nobody touching the screen: stopped.
+    await advance(1000);
+    expect(offset()).toBeCloseTo(0, 5);
+
+    await remoteHold();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script scrolling — hold again to stop');
+    await advance(1000);
+    const moved = offset();
+    expect(moved).toBeLessThan(0);
+
+    await remoteHold();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped');
+    const stopped = offset();
+    await advance(1000);
+    expect(offset()).toBeCloseTo(stopped, 3);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+  });
+
+  it('stays off until the camera is ready (permission screen)', async () => {
+    setPermissions({ hasPermission: false, canRequestPermission: true });
+    await seedSettings({ script: 'Hello' });
+    await renderScreen();
+    expect(screen.getByTestId('permission-screen')).toBeOnTheScreen();
+    expect(mockRemoteListener).toBeNull();
+  });
+
+  it('starts switched off when it was turned off before', async () => {
+    await renderWithScript({ remoteControl: false });
+    expect(mockRemoteListener).toBeNull();
   });
 });

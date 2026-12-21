@@ -21,7 +21,11 @@ import {
   wpmToPxPerSec,
 } from '../engine/scrollEngine';
 import { useTeleprompterScroll } from '../hooks/useTeleprompterScroll';
-import { updateScrollDiagnostics } from '../services/scrollDiagnostics';
+import {
+  hasScrollDiagnosticsListeners,
+  setScrollOffsetSource,
+  updateScrollDiagnostics,
+} from '../services/scrollDiagnostics';
 import {
   OVERLAY_COLOR_DEFAULT,
   OVERLAY_OPACITY_DEFAULT,
@@ -36,7 +40,7 @@ const DEFAULT_PALETTE = overlayPalette(
   OVERLAY_OPACITY_DEFAULT,
   TEXT_COLOR_DEFAULT,
 );
-const HANDLE_HEIGHT = 26;
+const HANDLE_HEIGHT = 18;
 /** Finger travel (px) before a press on the script becomes a scroll drag. */
 export const SCRIPT_DRAG_THRESHOLD = 6;
 /**
@@ -56,15 +60,30 @@ export interface ScriptOverlayProps {
   topOffset: number;
   /** Responder handlers for the drag handle at the top of the overlay. */
   dragHandlers: GestureResponderHandlers;
+  /**
+   * Responder handlers for the grip on the bottom edge that resizes the card.
+   * No grip is shown without them.
+   */
+  resizeHandlers?: GestureResponderHandlers;
   /** Reading speed in words per minute. */
   wpm: number;
   /** True while the script is paused (screen held or pause button toggled). */
   paused: boolean;
   /** True when the overlay's pause button is the active pause. */
   scriptPaused: boolean;
-  /** Toggle the overlay pause button (only shown while recording). */
+  /**
+   * The overlay's play/pause button: pauses and resumes the script during a
+   * take, and starts or stops a practice scroll outside one.
+   */
   onTogglePause: () => void;
   recording: boolean;
+  /** Practice scroll (no recording) is running. */
+  practicing?: boolean;
+  /**
+   * Show the play/pause button. Shown while idle (to practice) and during a
+   * take; hidden while a take starts or saves.
+   */
+  showPlayButton?: boolean;
   /** True during the countdown: a hand-scrolled script jumps back to the top. */
   preparing?: boolean;
   /** Dragging is only allowed while idle. */
@@ -96,11 +115,14 @@ export function ScriptOverlay({
   height,
   topOffset,
   dragHandlers,
+  resizeHandlers,
   wpm,
   paused,
   scriptPaused,
   onTogglePause,
   recording,
+  practicing = false,
+  showPlayButton = recording,
   dragEnabled,
   onReachedEndChange,
   onScrollFinished,
@@ -185,6 +207,7 @@ export function ScriptOverlay({
     wpm,
     scrollableHeight,
     isActive: recording,
+    practicing: practicing && !recording,
     isPaused: paused || dragging,
     onFinished: onScrollFinished,
   });
@@ -308,7 +331,7 @@ export function ScriptOverlay({
       textHeight,
       estimatedTextHeight,
       scrollableHeight,
-      offset,
+      offset: getOffset(),
       pxPerSec: wpmToPxPerSec(wpm, paceWordCount, scrollableHeight),
     });
   }, [
@@ -323,10 +346,62 @@ export function ScriptOverlay({
     textHeight,
     estimatedTextHeight,
     scrollableHeight,
-    offset,
+    getOffset,
   ]);
+  // The live offset changes every scroll step: only publish it while the
+  // diagnostics panel is open.
+  useEffect(() => {
+    if (hasScrollDiagnosticsListeners()) updateScrollDiagnostics({ offset });
+  }, [offset]);
+  useEffect(() => {
+    setScrollOffsetSource(getOffset);
+    return () => setScrollOffsetSource(null);
+  }, [getOffset]);
+
+  // The script text is the heaviest part of the overlay. Built once per
+  // change of text or style, so a scroll step only moves its container
+  // instead of rebuilding it (about 30 times a second while scrolling).
+  const scriptText = useMemo(
+    () => (
+      <Text
+        testID="script-text"
+        style={[
+          styles.scriptText,
+          {
+            fontSize,
+            lineHeight,
+            letterSpacing: letterSpacingFor(fontSize),
+            color: palette.text,
+            textShadowColor: palette.textShadow,
+          },
+        ]}
+        onLayout={handleTextLayout}
+      >
+        {script}
+      </Text>
+    ),
+    [script, fontSize, lineHeight, palette.text, palette.textShadow, handleTextLayout],
+  );
 
   const showFinished = recording && reachedEnd && !paused;
+
+  // During a take the button pauses / resumes the script; outside one it
+  // starts / stops a practice scroll that does not record.
+  const playing = recording ? !scriptPaused : practicing;
+  const playLabel = recording
+    ? scriptPaused
+      ? 'Resume script'
+      : 'Pause script'
+    : practicing
+      ? 'Pause practice'
+      : 'Practice script';
+  const playHint = recording
+    ? scriptPaused
+      ? 'Continues scrolling the script'
+      : 'Stops the script until you tap play'
+    : practicing
+      ? 'Stops the practice scroll'
+      : 'Scrolls the script to practice, without recording';
 
   return (
     <View
@@ -339,8 +414,10 @@ export function ScriptOverlay({
     >
       <View
         testID="overlay-drag-handle"
-        // Invisible strip along the top edge: drag it to move the script
-        // card. Kept as a real native view so Android delivers its touches.
+        // Thin invisible strip along the top edge: drag it to move the
+        // script card. Kept short so the text starts near the top; it has
+        // its own space so it never steals touches from the text. Kept as a
+        // real native view so Android delivers its touches.
         style={styles.handleArea}
         collapsable={false}
         pointerEvents={dragEnabled ? 'auto' : 'none'}
@@ -376,22 +453,7 @@ export function ScriptOverlay({
               },
             ]}
           >
-            <Text
-              testID="script-text"
-              style={[
-                styles.scriptText,
-                {
-                  fontSize,
-                  lineHeight,
-                  letterSpacing: letterSpacingFor(fontSize),
-                  color: palette.text,
-                  textShadowColor: palette.textShadow,
-                },
-              ]}
-              onLayout={handleTextLayout}
-            >
-              {script}
-            </Text>
+            {scriptText}
           </View>
         ) : (
           <View style={styles.emptyState} testID="script-empty-state" pointerEvents="none">
@@ -406,31 +468,49 @@ export function ScriptOverlay({
         )}
       </View>
 
+      {resizeHandlers ? (
+        <View
+          testID="overlay-resize-handle"
+          // Strip along the bottom edge, between the corners: drag it to make
+          // the card taller or shorter. After the viewport so it wins the
+          // touch over the script; hidden and inert while recording.
+          style={styles.resizeArea}
+          collapsable={false}
+          pointerEvents={dragEnabled ? 'auto' : 'none'}
+          accessibilityLabel="Script height"
+          accessibilityHint="Drag up or down to make the script shorter or taller"
+          hitSlop={{ top: 4, bottom: 10, left: 0, right: 0 }}
+          {...resizeHandlers}
+        >
+          {dragEnabled ? (
+            <View style={[styles.resizeGrip, { backgroundColor: palette.muted }]} />
+          ) : null}
+        </View>
+      ) : null}
+
       {/* After the viewport so it sits above the draggable script. */}
-      {recording ? (
+      {showPlayButton && hasScript ? (
         <Pressable
           testID="script-pause-button"
           onPress={onTogglePause}
           accessibilityRole="button"
-          accessibilityLabel={scriptPaused ? 'Resume script' : 'Pause script'}
-          accessibilityHint={
-            scriptPaused ? 'Continues scrolling the script' : 'Stops the script until you tap play'
-          }
-          accessibilityState={{ selected: scriptPaused }}
+          accessibilityLabel={playLabel}
+          accessibilityHint={playHint}
+          accessibilityState={{ selected: recording ? scriptPaused : practicing }}
           style={styles.pauseButton}
         >
           {({ pressed }) => (
             <View
               style={[
                 styles.pauseChip,
-                scriptPaused && styles.pauseChipPaused,
+                recording && scriptPaused && styles.pauseChipPaused,
                 pressed && styles.pauseButtonPressed,
               ]}
             >
               <Ionicons
-                name={scriptPaused ? 'play' : 'pause'}
+                name={playing ? 'pause' : 'play'}
                 size={15}
-                color={scriptPaused ? colors.pause : colors.text}
+                color={recording && scriptPaused ? colors.pause : colors.text}
               />
             </View>
           )}
@@ -467,14 +547,30 @@ const styles = StyleSheet.create({
   },
   handleArea: {
     height: HANDLE_HEIGHT,
+  },
+  resizeArea: {
+    // Clear of the bottom corners, where the pause button sits.
+    position: 'absolute',
+    left: 56,
+    right: 56,
+    bottom: 0,
+    height: 22,
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'flex-end',
+    paddingBottom: 6,
+  },
+  resizeGrip: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    opacity: 0.8,
   },
   pauseButton: {
-    // A 48x44 touch target in the top-right corner, fully inside the overlay
-    // so `overflow: hidden` cannot clip it; the visible chip sits inside.
+    // A 48x44 touch target in the bottom-right corner, fully inside the
+    // overlay so `overflow: hidden` cannot clip it; the visible chip sits
+    // inside. Kept off the top so it never hides the line being read.
     position: 'absolute',
-    top: 0,
+    bottom: 0,
     right: 0,
     width: 48,
     height: 44,

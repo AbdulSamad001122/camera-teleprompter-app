@@ -8,6 +8,12 @@ export interface TeleprompterScrollOptions {
   scrollableHeight: number;
   /** True only while a take is being recorded. */
   isActive: boolean;
+  /**
+   * Practice scroll outside a take: the script scrolls from where it is,
+   * without the reset to the top that starting or ending a take does.
+   * Starting practice at the end of the script starts again from the top.
+   */
+  practicing?: boolean;
   /** True while scrolling is paused (screen held or pause toggle engaged). */
   isPaused: boolean;
   /** Called once when the script reaches its end. */
@@ -54,6 +60,7 @@ export function useTeleprompterScroll({
   wpm,
   scrollableHeight,
   isActive,
+  practicing = false,
   isPaused,
   onFinished,
 }: TeleprompterScrollOptions): TeleprompterScrollResult {
@@ -126,7 +133,23 @@ export function useTeleprompterScroll({
     lastPositiveMaxRef.current = metricsRef.current.maxOffset;
   }, [isActive]);
 
-  const shouldScroll = isActive && !reachedEnd;
+  // Practice started at the end of the script plays it again from the top.
+  const practicingRef = useRef(practicing);
+  useLayoutEffect(() => {
+    if (practicingRef.current === practicing) return;
+    practicingRef.current = practicing;
+    if (!practicing || activeRef.current) return;
+    const max = metricsRef.current.maxOffset;
+    if (max > 0 && offsetRef.current >= max) {
+      offsetRef.current = 0;
+      setOffset(0);
+    }
+    finishedRef.current = false;
+    lastTickRef.current = null;
+    setReachedEnd(false);
+  }, [practicing]);
+
+  const shouldScroll = (isActive || practicing) && !reachedEnd;
 
   useEffect(() => {
     if (!shouldScroll) {
@@ -188,7 +211,12 @@ export function useTeleprompterScroll({
     setOffset(next);
     // Dragging back from the end lets the automatic scroll resume; dragging
     // all the way down counts as the end (and, once per take, reports it).
-    if (!activeRef.current) return;
+    if (!activeRef.current && !practicingRef.current) {
+      // Moving the script by hand outside a take or practice clears a
+      // finished practice, so the next play continues from here.
+      setReachedEnd(false);
+      return;
+    }
     const atEnd = max > 0 && next >= max;
     setReachedEnd(atEnd);
     if (atEnd && !finishedRef.current) {

@@ -2,14 +2,20 @@ import { act, renderHook } from '@testing-library/react-native';
 import * as Haptics from 'expo-haptics';
 import type { CameraVideoOutput } from 'react-native-vision-camera';
 
-import { useVideoRecording, type VideoRecordingCallbacks } from '../hooks/useVideoRecording';
-import { saveRecordingToGallery } from '../services/gallery';
+import {
+  DISCARD_WAIT_MS,
+  useVideoRecording,
+  type VideoRecordingCallbacks,
+} from '../hooks/useVideoRecording';
+import { discardRecordingFile, saveRecordingToGallery } from '../services/gallery';
 
 jest.mock('../services/gallery', () => ({
   saveRecordingToGallery: jest.fn(),
+  discardRecordingFile: jest.fn(),
 }));
 
 const saveMock = saveRecordingToGallery as jest.Mock;
+const discardMock = discardRecordingFile as jest.Mock;
 
 interface FakeRecorder {
   startRecording: jest.Mock;
@@ -185,6 +191,141 @@ describe('useVideoRecording', () => {
     });
     expect(hook.result.current.status).toBe('recording');
     expect(hook.createRecorder).toHaveBeenCalledTimes(1);
+  });
+
+  describe('restart', () => {
+    it('throws the take away, counts down again and records a fresh take', async () => {
+      const hook = await setup();
+      const second = createFakeRecorder();
+      hook.createRecorder.mockResolvedValueOnce(hook.recorder).mockResolvedValueOnce(second);
+      await startRecording(hook);
+      (Haptics.impactAsync as jest.Mock).mockClear();
+
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      expect(hook.result.current.status).toBe('countdown');
+      expect(hook.result.current.countdown).toBe(3);
+      expect(hook.result.current.startedAt).toBeNull();
+      expect(hook.recorder.stopRecording).toHaveBeenCalledTimes(1);
+      expect(Haptics.impactAsync).toHaveBeenCalledWith('medium');
+
+      // The old take reports its file during the countdown: deleted, not saved.
+      await act(async () => {
+        hook.recorder.finish('/cache/bad-take.mp4');
+      });
+      expect(discardMock).toHaveBeenCalledWith('/cache/bad-take.mp4');
+      expect(saveMock).not.toHaveBeenCalled();
+      expect(hook.result.current.status).toBe('countdown');
+
+      await advance(1000);
+      expect(hook.result.current.countdown).toBe(2);
+      await advance(1000);
+      await advance(1000);
+      expect(hook.createRecorder).toHaveBeenCalledTimes(2);
+      expect(second.startRecording).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.status).toBe('recording');
+      expect(hook.onSaved).not.toHaveBeenCalled();
+      expect(hook.onError).not.toHaveBeenCalled();
+
+      // The fresh take saves normally.
+      saveMock.mockResolvedValueOnce({ fileName: 'good.mp4', addedToAlbum: true });
+      await act(async () => {
+        hook.result.current.stop();
+      });
+      expect(second.stopRecording).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        second.finish('/cache/good-take.mp4');
+      });
+      expect(saveMock).toHaveBeenCalledTimes(1);
+      expect(saveMock).toHaveBeenCalledWith('/cache/good-take.mp4');
+      expect(discardMock).toHaveBeenCalledTimes(1);
+      expect(hook.result.current.status).toBe('idle');
+    });
+
+    it('waits for the discarded recorder to finish before recording again', async () => {
+      const hook = await setup();
+      const second = createFakeRecorder();
+      hook.createRecorder.mockResolvedValueOnce(hook.recorder).mockResolvedValueOnce(second);
+      await startRecording(hook);
+
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      for (let second_ = 0; second_ < 3; second_ += 1) await advance(1000);
+      expect(hook.result.current.status).toBe('starting');
+      expect(hook.createRecorder).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        hook.recorder.finish('/cache/bad-take.mp4');
+      });
+      expect(discardMock).toHaveBeenCalledWith('/cache/bad-take.mp4');
+      expect(hook.createRecorder).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.status).toBe('recording');
+      expect(saveMock).not.toHaveBeenCalled();
+    });
+
+    it('records again after a while if the discarded recorder never reports back', async () => {
+      const hook = await setup();
+      const second = createFakeRecorder();
+      hook.createRecorder.mockResolvedValueOnce(hook.recorder).mockResolvedValueOnce(second);
+      await startRecording(hook);
+
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      for (let second_ = 0; second_ < 3; second_ += 1) await advance(1000);
+      expect(hook.result.current.status).toBe('starting');
+
+      await advance(DISCARD_WAIT_MS);
+      expect(hook.createRecorder).toHaveBeenCalledTimes(2);
+      expect(hook.result.current.status).toBe('recording');
+
+      // A late report from the old take is still discarded, never saved.
+      await act(async () => {
+        hook.recorder.finish('/cache/late-bad-take.mp4');
+      });
+      expect(discardMock).toHaveBeenCalledWith('/cache/late-bad-take.mp4');
+      expect(saveMock).not.toHaveBeenCalled();
+      expect(hook.result.current.status).toBe('recording');
+    });
+
+    it('carries on when the discarded take fails to stop or errors', async () => {
+      const hook = await setup();
+      const second = createFakeRecorder();
+      hook.createRecorder.mockResolvedValueOnce(hook.recorder).mockResolvedValueOnce(second);
+      hook.recorder.stopRecording.mockRejectedValueOnce(new Error('stop failed'));
+      await startRecording(hook);
+
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      await act(async () => {
+        hook.recorder.fail(new Error('late native error'));
+      });
+      expect(hook.result.current.status).toBe('countdown');
+      for (let second_ = 0; second_ < 3; second_ += 1) await advance(1000);
+      expect(hook.result.current.status).toBe('recording');
+      expect(hook.onError).not.toHaveBeenCalled();
+    });
+
+    it('is ignored unless a take is recording', async () => {
+      const hook = await setup();
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      expect(hook.result.current.status).toBe('idle');
+
+      await act(async () => {
+        hook.result.current.start();
+      });
+      await act(async () => {
+        hook.result.current.restart();
+      });
+      expect(hook.result.current.status).toBe('countdown');
+      expect(hook.result.current.countdown).toBe(3);
+      expect(hook.recorder.stopRecording).not.toHaveBeenCalled();
+    });
   });
 
   it('stops the recorder, saves the file to the gallery, and returns to idle', async () => {

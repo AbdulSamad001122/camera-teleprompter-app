@@ -33,6 +33,13 @@ export interface ControlBarProps {
   hasScript: boolean;
   recordDisabled: boolean;
   onRecordPress: () => void;
+  /**
+   * Throw the current take away and start again from a 3-2-1 countdown.
+   * Shown next to the stop button while recording.
+   */
+  onRestartPress?: () => void;
+  /** Opens the Settings page (also where the video quality is chosen). */
+  onOpenSettings?: () => void;
   micPermissionMissing: boolean;
   /** Opens system settings so the user can enable the microphone. */
   onEnableMic: () => void;
@@ -150,6 +157,8 @@ export function ControlBar({
   hasScript,
   recordDisabled,
   onRecordPress,
+  onRestartPress,
+  onOpenSettings,
   micPermissionMissing,
   onEnableMic,
   lastRecordingId = null,
@@ -293,11 +302,28 @@ export function ControlBar({
           <RecordButton status={status} onPress={onRecordPress} recordDisabled={recordDisabled} />
 
           <View style={styles.captureSide} pointerEvents="box-none">
-            <LastRecordingButton
-              assetId={lastRecordingId}
-              disabled={locked || !onOpenLastRecording}
-              onPress={() => onOpenLastRecording?.()}
-            />
+            {status === 'recording' && onRestartPress ? (
+              // Same spot as the thumbnail, which is unusable during a take.
+              <View onStartShouldSetResponder={() => true} testID="restart-button-guard">
+                <Pressable
+                  onPress={onRestartPress}
+                  accessibilityRole="button"
+                  accessibilityLabel="Restart take"
+                  accessibilityHint="Throws this take away without saving it and counts down to a new one"
+                  hitSlop={6}
+                  testID="restart-button"
+                  style={({ pressed }) => [styles.flipButton, pressed && styles.pressed]}
+                >
+                  <Ionicons name="refresh" size={24} color={colors.text} />
+                </Pressable>
+              </View>
+            ) : (
+              <LastRecordingButton
+                assetId={lastRecordingId}
+                disabled={locked || !onOpenLastRecording}
+                onPress={() => onOpenLastRecording?.()}
+              />
+            )}
           </View>
         </View>
 
@@ -306,6 +332,33 @@ export function ControlBar({
             {hint}
           </Text>
         </View>
+
+        {onOpenSettings ? (
+          // On its own in the bottom-right corner of the screen; locked from
+          // the countdown until the take is saved.
+          <View
+            style={styles.settingsCorner}
+            onStartShouldSetResponder={() => true}
+            testID="settings-button-guard"
+          >
+            <Pressable
+              onPress={onOpenSettings}
+              disabled={locked}
+              accessibilityRole="button"
+              accessibilityLabel="Settings"
+              accessibilityState={{ disabled: locked }}
+              hitSlop={8}
+              testID="settings-button"
+              style={({ pressed }) => [
+                styles.settingsButton,
+                locked && styles.disabled,
+                pressed && !locked && styles.pressed,
+              ]}
+            >
+              <Ionicons name="settings-outline" size={20} color={colors.text} />
+            </Pressable>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -450,6 +503,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  settingsCorner: {
+    position: 'absolute',
+    right: 0,
+    bottom: 2,
+  },
+  settingsButton: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.glass,
+  },
   flipButton: {
     width: 48,
     height: 48,
@@ -467,7 +533,11 @@ const styles = StyleSheet.create({
   },
   hintWrap: {
     marginTop: 8,
+    // Clear of the settings button in the bottom-right corner.
+    paddingHorizontal: 44,
+    minHeight: 36,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   hintText: {
     textShadowColor: colors.textHalo,

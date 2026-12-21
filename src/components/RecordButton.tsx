@@ -1,12 +1,4 @@
-import { useEffect, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Pressable,
-  StyleSheet,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import type { RecordingStatus } from '../engine/recordingMachine';
 import { colors } from '../theme';
@@ -21,11 +13,8 @@ export interface RecordButtonProps {
 }
 
 /**
- * Primary capture button. Idle: white ring with red dot. Recording: pulsing
- * red ring with a rounded stop square. Busy states show a spinner.
- *
- * Uses React Native's built-in Animated API rather than Reanimated so the
- * capture controls do not depend on the worklets runtime.
+ * Primary capture button. Idle: white ring with red dot. Recording: a red
+ * ring around a rounded stop square. Busy states show a spinner.
  */
 export function RecordButton({ status, onPress, recordDisabled = false }: RecordButtonProps) {
   const isRecording = status === 'recording';
@@ -36,50 +25,15 @@ export function RecordButton({ status, onPress, recordDisabled = false }: Record
     status === 'saving';
   const isDisabled = busy || (status === 'idle' && recordDisabled);
 
-  const [pulseProgress] = useState(() => new Animated.Value(0));
-
-  useEffect(() => {
-    if (!isRecording) {
-      pulseProgress.stopAnimation();
-      pulseProgress.setValue(0);
-      return;
-    }
-    pulseProgress.setValue(0);
-    const loop = Animated.loop(
-      Animated.timing(pulseProgress, {
-        toValue: 1,
-        duration: 1300,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-    );
-    loop.start();
-    return () => {
-      loop.stop();
-      pulseProgress.setValue(0);
-    };
-  }, [isRecording, pulseProgress]);
-
-  const pulseStyle = {
-    opacity: pulseProgress.interpolate({
-      inputRange: [0, 1],
-      outputRange: [0.5, 0],
-    }),
-    transform: [
-      {
-        scale: pulseProgress.interpolate({
-          inputRange: [0, 1],
-          outputRange: [1, 1.5],
-        }),
-      },
-    ],
-  };
-
   const accessibilityLabel = isRecording ? 'Stop recording' : 'Start recording';
 
   return (
     <View style={styles.wrapper} pointerEvents="box-none">
-      <Animated.View pointerEvents="none" style={[styles.pulseRing, pulseStyle]} />
+      {/* A steady glow, not an endless pulse: an animation running for the
+          whole take keeps the screen redrawing every frame (battery, heat). */}
+      {isRecording ? (
+        <View pointerEvents="none" style={styles.recordingRing} testID="record-ring" />
+      ) : null}
       <Pressable
         testID="record-button"
         onPress={onPress}
@@ -114,13 +68,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  pulseRing: {
+  recordingRing: {
     position: 'absolute',
-    width: BUTTON_SIZE,
-    height: BUTTON_SIZE,
-    borderRadius: BUTTON_SIZE / 2,
+    width: BUTTON_SIZE + 12,
+    height: BUTTON_SIZE + 12,
+    borderRadius: (BUTTON_SIZE + 12) / 2,
     borderWidth: 3,
     borderColor: colors.accent,
+    opacity: 0.55,
   },
   button: {
     width: BUTTON_SIZE,

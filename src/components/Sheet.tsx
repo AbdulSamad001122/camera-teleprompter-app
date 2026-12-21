@@ -12,6 +12,8 @@ import {
   useWindowDimensions,
   type GestureResponderEvent,
   type KeyboardEvent,
+  type StyleProp,
+  type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -32,6 +34,8 @@ export interface SheetProps {
    */
   swipeFromBody?: boolean;
   testID?: string;
+  /** Override the panel's look (colour, border). */
+  sheetStyle?: StyleProp<ViewStyle>;
 }
 
 /** Tracks the software keyboard height so sheets can lift above it. */
@@ -73,6 +77,7 @@ export function Sheet({
   heightRatio,
   swipeFromBody = true,
   testID,
+  sheetStyle,
 }: SheetProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight } = useWindowDimensions();
@@ -186,6 +191,7 @@ export function Sheet({
           accessibilityViewIsModal
           style={[
             styles.sheet,
+            sheetStyle,
             { transform: [{ translateY }] },
             shadows.sheet,
             sheetHeight !== undefined ? { height: sheetHeight } : null,
