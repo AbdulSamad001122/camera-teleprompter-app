@@ -1,10 +1,11 @@
 import {
   createRemoteGestureDetector,
   REMOTE_BOUNCE_MS,
-  REMOTE_DOUBLE_MS,
   REMOTE_DUPLICATE_MS,
   REMOTE_HOLD_MS,
+  REMOTE_LONG_HOLD_MS,
   type RemoteGesture,
+  type RemoteKeyInput,
 } from '../engine/remoteGestures';
 
 const VOLUME_UP = 24;
@@ -18,14 +19,22 @@ function setup() {
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     now: () => Date.now(),
   });
-  const down = (keyCode = VOLUME_UP, repeatCount = 0) =>
-    detector.handle({ action: 'down', keyCode, repeatCount });
-  const up = (keyCode = VOLUME_UP) => detector.handle({ action: 'up', keyCode, repeatCount: 0 });
+  const down = (keyCode = VOLUME_UP, extra: Partial<RemoteKeyInput> = {}) =>
+    detector.handle({ action: 'down', keyCode, repeatCount: 0, ...extra });
+  const up = (keyCode = VOLUME_UP, extra: Partial<RemoteKeyInput> = {}) =>
+    detector.handle({ action: 'up', keyCode, repeatCount: 0, ...extra });
   const click = (keyCode = VOLUME_UP) => {
     down(keyCode);
     up(keyCode);
   };
-  return { gestures, detector, down, up, click };
+  /** Keep the key down for `ms`, repeating like Android does. */
+  const keepHolding = (ms: number) => {
+    for (let passed = 0; passed < ms; passed += 50) {
+      jest.advanceTimersByTime(50);
+      down(VOLUME_UP, { repeatCount: 1 + passed / 50 });
+    }
+  };
+  return { gestures, detector, down, up, click, keepHolding };
 }
 
 afterEach(() => {
@@ -33,130 +42,75 @@ afterEach(() => {
 });
 
 describe('remote gestures', () => {
-  it('reports a short click as a press once no second click follows', () => {
+  it('reports a click as a press the moment the button comes up', () => {
     const { gestures, down, up } = setup();
     down();
     jest.advanceTimersByTime(120);
+    expect(gestures).toEqual([]);
     up();
-    expect(gestures).toEqual([]);
-    jest.advanceTimersByTime(REMOTE_DOUBLE_MS - 1);
-    expect(gestures).toEqual([]);
-    jest.advanceTimersByTime(1);
+    expect(gestures).toEqual(['press']);
+    jest.advanceTimersByTime(5000);
     expect(gestures).toEqual(['press']);
   });
 
-  it('reports two quick clicks as one double press, with no press', () => {
-    const { gestures, click } = setup();
-    click();
-    jest.advanceTimersByTime(150);
-    click();
-    expect(gestures).toEqual(['double']);
-    jest.advanceTimersByTime(2000);
-    expect(gestures).toEqual(['double']);
-  });
-
-  it('treats clicks further apart than the double window as two presses', () => {
-    const { gestures, click } = setup();
-    click();
-    jest.advanceTimersByTime(REMOTE_DOUBLE_MS);
-    click();
-    jest.advanceTimersByTime(REMOTE_DOUBLE_MS);
-    expect(gestures).toEqual(['press', 'press']);
-  });
-
-  it('a double press from a remote that sends two keys per click', () => {
-    const { gestures, down, up } = setup();
-    down(VOLUME_UP);
-    down(ENTER);
-    up(VOLUME_UP);
-    up(ENTER);
-    jest.advanceTimersByTime(120);
-    down(VOLUME_UP);
-    up(VOLUME_UP);
-    // Its second key, just after: still the same click.
-    down(ENTER);
-    up(ENTER);
-    jest.advanceTimersByTime(2000);
-    expect(gestures).toEqual(['double']);
-  });
-
-  it('reports a hold once, while the button is still down, and no press on release', () => {
-    const { gestures, down, up } = setup();
+  it('reports a hold while the button is down, and no press on release', () => {
+    const { gestures, down, up, keepHolding } = setup();
     down();
-    jest.advanceTimersByTime(REMOTE_HOLD_MS - 1);
+    keepHolding(REMOTE_HOLD_MS - 50);
     expect(gestures).toEqual([]);
-    jest.advanceTimersByTime(1);
+    keepHolding(50);
     expect(gestures).toEqual(['hold']);
-    // Auto-repeat while held changes nothing.
-    down(VOLUME_UP, 1);
-    down(VOLUME_UP, 2);
-    jest.advanceTimersByTime(2000);
+    keepHolding(REMOTE_LONG_HOLD_MS - REMOTE_HOLD_MS - 50);
     up();
-    jest.advanceTimersByTime(2000);
+    jest.advanceTimersByTime(5000);
     expect(gestures).toEqual(['hold']);
   });
 
-  it('a double whose second click is held long is still a double (never press + hold)', () => {
-    const { gestures, click, down, up } = setup();
-    click();
-    jest.advanceTimersByTime(150);
+  it('reports a long hold once, and never a press with it', () => {
+    const { gestures, down, up, keepHolding } = setup();
     down();
-    jest.advanceTimersByTime(REMOTE_HOLD_MS * 2);
-    expect(gestures).toEqual([]);
+    keepHolding(REMOTE_LONG_HOLD_MS);
+    expect(gestures).toEqual(['hold', 'longHold']);
+    keepHolding(3000);
     up();
-    expect(gestures).toEqual(['double']);
-    jest.advanceTimersByTime(2000);
-    expect(gestures).toEqual(['double']);
+    jest.advanceTimersByTime(5000);
+    expect(gestures).toEqual(['hold', 'longHold']);
   });
 
-  it("never turns one click into a double when the remote's second key lags", () => {
-    const { gestures, down, up } = setup();
-    down(VOLUME_UP);
-    up(VOLUME_UP);
-    // Second key of the SAME click, late — inside the double window.
+  it('also reports a long hold from a phone that sends no key repeats', () => {
+    const { gestures, down } = setup();
+    down();
+    jest.advanceTimersByTime(REMOTE_LONG_HOLD_MS);
+    expect(gestures).toEqual(['hold', 'longHold']);
+  });
+
+  it('does not take a lost key-up for a long hold', () => {
+    const { gestures, down, keepHolding } = setup();
+    down();
+    keepHolding(700);
+    // The repeats stop, but no key-up arrives.
+    jest.advanceTimersByTime(5000);
+    expect(gestures).toEqual(['hold']);
+  });
+
+  it('counts the next click even when the last key-up was lost', () => {
+    const { gestures, down, click } = setup();
+    down();
     jest.advanceTimersByTime(300);
-    down(ENTER);
-    up(ENTER);
-    jest.advanceTimersByTime(2000);
+    click();
     expect(gestures).toEqual(['press']);
+    jest.advanceTimersByTime(5000);
+    expect(gestures).toEqual(['press']);
+
+    // Also when the remote's other key is the one that got stuck.
+    down(ENTER);
+    jest.advanceTimersByTime(1000);
+    click(VOLUME_UP);
+    expect(gestures).toEqual(['press', 'hold', 'press']);
   });
 
-  it('a late second key after a real double does not add an extra press', () => {
+  it('treats two keys sent for one click as one press, in any order', () => {
     const { gestures, down, up, click } = setup();
-    click(VOLUME_UP);
-    jest.advanceTimersByTime(150);
-    click(VOLUME_UP);
-    expect(gestures).toEqual(['double']);
-    jest.advanceTimersByTime(300);
-    down(ENTER);
-    up(ENTER);
-    jest.advanceTimersByTime(2000);
-    expect(gestures).toEqual(['double']);
-  });
-
-  it('waits for a duplicate key that stays down before deciding press or double', () => {
-    // One key as a short pulse, the other for as long as the button is down.
-    const { gestures, down, up } = setup();
-    down(VOLUME_UP);
-    up(VOLUME_UP);
-    jest.advanceTimersByTime(5);
-    down(ENTER);
-    jest.advanceTimersByTime(800);
-    expect(gestures).toEqual([]);
-    up(ENTER);
-    // Second click of a double, 150 ms after the button really came up.
-    jest.advanceTimersByTime(150);
-    down(VOLUME_UP);
-    up(VOLUME_UP);
-    jest.advanceTimersByTime(5);
-    down(ENTER);
-    up(ENTER);
-    jest.advanceTimersByTime(2000);
-    expect(gestures).toEqual(['double']);
-  });
-
-  it('treats two keys sent for one click (volume up + enter) as one press', () => {
-    const { gestures, down, up } = setup();
     down(VOLUME_UP);
     down(ENTER);
     up(VOLUME_UP);
@@ -164,49 +118,69 @@ describe('remote gestures', () => {
     jest.advanceTimersByTime(1000);
     expect(gestures).toEqual(['press']);
 
-    // Some remotes send the second key just after the first one is released.
     down(VOLUME_UP);
-    up(VOLUME_UP);
     down(ENTER);
     up(ENTER);
+    up(VOLUME_UP);
     jest.advanceTimersByTime(1000);
     expect(gestures).toEqual(['press', 'press']);
+
+    // The second key after the first is released, even late.
+    click(VOLUME_UP);
+    jest.advanceTimersByTime(REMOTE_DUPLICATE_MS - 1);
+    click(ENTER);
+    jest.advanceTimersByTime(1000);
+    expect(gestures).toEqual(['press', 'press', 'press']);
+
+    // A second key whose key-up is lost does not block the following clicks.
+    click(VOLUME_UP);
+    down(ENTER);
+    jest.advanceTimersByTime(1000);
+    click(ENTER);
+    expect(gestures).toHaveLength(5);
   });
 
-  it('ignores the same key bouncing straight back; another key counts again after the duplicate window', () => {
+  it('ignores a bouncing button but counts quick real clicks', () => {
     const { gestures, click } = setup();
     click();
     jest.advanceTimersByTime(REMOTE_BOUNCE_MS - 1);
     click();
-    jest.advanceTimersByTime(1000);
     expect(gestures).toEqual(['press']);
-
-    click(VOLUME_UP);
-    jest.advanceTimersByTime(REMOTE_DUPLICATE_MS);
-    click(ENTER);
-    jest.advanceTimersByTime(1000);
-    expect(gestures).toEqual(['press', 'press', 'press']);
+    jest.advanceTimersByTime(150);
+    click();
+    expect(gestures).toEqual(['press', 'press']);
   });
 
-  it('ignores a stray key-up and forgets a half-finished gesture on reset', () => {
+  it('goes by when the keys moved, not when a busy app got to them', () => {
+    const { gestures, down, up } = setup();
+    // Two clicks 200 ms apart, handled at the same instant.
+    down(VOLUME_UP, { eventTime: 1000 });
+    up(VOLUME_UP, { eventTime: 1080 });
+    down(VOLUME_UP, { eventTime: 1280 });
+    up(VOLUME_UP, { eventTime: 1360 });
+    expect(gestures).toEqual(['press', 'press']);
+    // A hold whose timer never got to run is a hold, not a press (which
+    // would stop and save the take).
+    down(VOLUME_UP, { eventTime: 5000 });
+    up(VOLUME_UP, { eventTime: 6000 });
+    expect(gestures).toEqual(['press', 'press', 'hold']);
+  });
+
+  it('ignores a click Android cancelled, a stray key-up and a reset gesture', () => {
     const { gestures, detector, down, up, click } = setup();
+    down();
+    up(VOLUME_UP, { canceled: true });
     up();
     expect(gestures).toEqual([]);
 
+    jest.advanceTimersByTime(1000);
     down();
     detector.reset();
-    jest.advanceTimersByTime(REMOTE_HOLD_MS * 2);
+    jest.advanceTimersByTime(REMOTE_LONG_HOLD_MS * 2);
     up();
     expect(gestures).toEqual([]);
 
-    // A click waiting for its double is dropped too.
     click();
-    detector.reset();
-    jest.advanceTimersByTime(1000);
-    expect(gestures).toEqual([]);
-
-    click();
-    jest.advanceTimersByTime(1000);
     expect(gestures).toEqual(['press']);
   });
 });

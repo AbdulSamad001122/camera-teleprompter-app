@@ -12,6 +12,7 @@ import {
 
 import { clampBrightness } from '../engine/cameraExposure';
 import { clampZoom } from '../engine/cameraZoom';
+import { remapCheckpoint } from '../engine/checkpoint';
 import { clampOverlaySize } from '../engine/overlayLayout';
 import { CameraStage } from '../components/CameraStage';
 import { ControlBar } from '../components/ControlBar';
@@ -65,8 +66,8 @@ const STAGE_TOP_GAP = 2;
  * tripod is the biggest drain on battery and the main source of heat.
  */
 export const CAMERA_IDLE_SLEEP_MS = 3 * 60 * 1000;
-/** After a remote restart, extra clicks don't cancel the new countdown. */
-const REMOTE_RESTART_GRACE_MS = 2000;
+/** An extra remote click this soon after stopping is not "start the next take". */
+const REMOTE_STOP_GRACE_MS = 1000;
 
 type CameraFacing = 'front' | 'back';
 
@@ -209,6 +210,9 @@ export function TeleprompterScreen() {
   );
 
   // ------------------------------------------------------------------ recording
+  // The remote was pressed while the last take was still being saved: the next
+  // one starts as soon as that is done.
+  const [nextTakeQueued, setNextTakeQueued] = useState(false);
   const handleSaved = useCallback(
     (result: GallerySaveResult) => {
       if (result.assetId) {
@@ -229,6 +233,8 @@ export function TeleprompterScreen() {
   }, [settings.lastRecordingId, showToast]);
   const handleRecordingError = useCallback(
     (message: string) => {
+      // Let the problem be seen instead of counting down to another take.
+      setNextTakeQueued(false);
       showToast(message, 'error');
     },
     [showToast],
@@ -289,7 +295,7 @@ export function TeleprompterScreen() {
     hapticSelection();
   }, [status]);
 
-  // Practice ends when a take begins; the take starts from the first line.
+  // Practice ends when a take begins; the take starts from the checkpoint.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (status !== 'idle') setPracticing(false);
@@ -385,10 +391,31 @@ export function TeleprompterScreen() {
   );
   const handleSaveScript = useCallback(
     (script: string) => {
-      updateSettings({ script });
+      // The checkpoint stays on the same words; it goes if they were removed.
+      const checkpoint = remapCheckpoint(settings.script, script, settings.checkpoint);
+      // 0: its line now opens the script, which is simply the top.
+      updateSettings({ script, checkpoint: checkpoint === 0 ? null : checkpoint });
       setScriptOpen(false);
+      if (settings.checkpoint !== null && checkpoint === null && script.trim().length > 0) {
+        showToast('Checkpoint removed — its line is gone', 'info');
+      }
     },
-    [updateSettings],
+    [updateSettings, settings.script, settings.checkpoint, showToast],
+  );
+  const handleCheckpointPress = useCallback(
+    (checkpoint: number | null) => {
+      if (checkpoint === 0) {
+        showToast('Scroll to the line to start from, then tap the flag', 'info');
+        return;
+      }
+      updateSettings({ checkpoint });
+      void saveSettingsNow();
+      hapticSelection();
+      if (checkpoint === null) showToast('Checkpoint removed — starting from the top', 'info');
+      else if (isRecording) showToast('Checkpoint set — the next take starts here', 'info');
+      else showToast('Checkpoint set — recording starts here', 'info');
+    },
+    [updateSettings, saveSettingsNow, isRecording, showToast],
   );
   const handleSelectQuality = useCallback(
     (qualityId: QualityId) => {
@@ -497,7 +524,7 @@ export function TeleprompterScreen() {
   }, [status, start, stop, resolvedPreset]);
 
   // Throws the take away (never saved) and counts down to a new one from the
-  // first line, keeping the same quality.
+  // checkpoint (or the first line), keeping the same quality.
   const handleRestartPress = useCallback(() => {
     if (status !== 'recording') return;
     setIsHolding(false);
@@ -508,27 +535,36 @@ export function TeleprompterScreen() {
 
   // ------------------------------------------------------------------ Bluetooth remote
   // A shutter remote (or the volume buttons): press = record / stop (cancels
-  // a countdown); double press = throw the take away and start again; hold =
-  // stop / resume the script, or practice when idle. A short message confirms
+  // a countdown); hold = stop / resume the script, or practice when idle; keep
+  // holding = throw the take away and start again. A short message confirms
   // each action, since the phone may be out of reach.
-  // When the remote last restarted a take. Clicking again "to make sure"
-  // must not cancel the new countdown: the old take is already gone.
-  const remoteRestartAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const remoteStopAtRef = useRef(Number.NEGATIVE_INFINITY);
   const handleRemotePress = useCallback(() => {
-    if (status === 'idle' || status === 'recording') handleRecordPress();
-    else if (status === 'countdown') {
-      if (Date.now() - remoteRestartAtRef.current < REMOTE_RESTART_GRACE_MS) return;
-      cancel();
-    }
-  }, [status, handleRecordPress, cancel]);
-  // Restart only means something mid-take. During a countdown a double is
-  // ignored (most likely a repeat of the restart); otherwise it acts as a press.
-  const handleRemoteDoublePress = useCallback(() => {
     if (status === 'recording') {
-      remoteRestartAtRef.current = Date.now();
-      handleRestartPress();
-    } else if (status !== 'countdown') handleRemotePress();
-  }, [status, handleRestartPress, handleRemotePress]);
+      remoteStopAtRef.current = Date.now();
+      handleRecordPress();
+    } else if (status === 'idle') {
+      // Saving can finish at once; a second click just after the stop is not
+      // meant as a new take.
+      if (Date.now() - remoteStopAtRef.current < REMOTE_STOP_GRACE_MS) return;
+      handleRecordPress();
+    } else if (status === 'countdown' || status === 'starting') cancel();
+    else if (status === 'stopping' || status === 'saving') {
+      if (Date.now() - remoteStopAtRef.current < REMOTE_STOP_GRACE_MS) return;
+      setNextTakeQueued(true);
+      showToast('Saving — the next take starts right after', 'info');
+    }
+  }, [status, handleRecordPress, cancel, showToast]);
+  useEffect(() => {
+    if (!nextTakeQueued) return;
+    if (!appIsActive) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setNextTakeQueued(false);
+    } else if (status === 'idle') {
+      setNextTakeQueued(false);
+      handleRecordPress();
+    }
+  }, [nextTakeQueued, appIsActive, status, handleRecordPress]);
   const handleRemoteHold = useCallback(() => {
     if (status === 'recording') {
       if (holdToScroll) {
@@ -537,9 +573,19 @@ export function TeleprompterScreen() {
         setRemoteScrolling(next);
         // The tap-to-pause button would keep it stopped; clear it on resume.
         if (next) setScriptPaused(false);
-        showToast(next ? 'Script scrolling — hold again to stop' : 'Script stopped', 'info');
+        showToast(
+          next
+            ? 'Script scrolling — keep holding to restart'
+            : 'Script stopped — keep holding to restart',
+          'info',
+        );
       } else {
-        showToast(scriptPaused ? 'Script resumed' : 'Script stopped — hold again to resume', 'info');
+        showToast(
+          scriptPaused
+            ? 'Script resumed — keep holding to restart'
+            : 'Script stopped — keep holding to restart',
+          'info',
+        );
         handleTogglePause();
       }
       hapticSelection();
@@ -548,6 +594,9 @@ export function TeleprompterScreen() {
       if (holdToScroll) setRemoteScrolling(next);
       showToast(next ? 'Practice started — not recording' : 'Practice stopped', 'info');
       handleTogglePause();
+    } else {
+      // Nothing to hold for here: a slow press is still a press.
+      handleRemotePress();
     }
   }, [
     status,
@@ -557,6 +606,7 @@ export function TeleprompterScreen() {
     practicing,
     hasScript,
     handleTogglePause,
+    handleRemotePress,
     showToast,
   ]);
   // A remote-started scroll never carries into another take or practice run.
@@ -610,22 +660,27 @@ export function TeleprompterScreen() {
     },
     [],
   );
-  // While the camera sleeps, any remote press only wakes it.
+  // A press while the camera sleeps wakes it and starts the take: the
+  // countdown gives the camera time to come back. A hold only wakes it.
   const onRemotePress = useCallback(() => {
-    if (cameraSleeping) return wakeCamera();
-    noteActivity();
+    if (cameraSleeping) wakeCamera();
+    else noteActivity();
     handleRemotePress();
   }, [cameraSleeping, wakeCamera, noteActivity, handleRemotePress]);
-  const onRemoteDoublePress = useCallback(() => {
-    if (cameraSleeping) return wakeCamera();
-    noteActivity();
-    handleRemoteDoublePress();
-  }, [cameraSleeping, wakeCamera, noteActivity, handleRemoteDoublePress]);
+  // Only a hold that began in this take may throw it away, never one that
+  // was already down when the recording started.
+  const holdInTakeRef = useRef(false);
+  const onRemoteLongHold = useCallback(() => {
+    if (!holdInTakeRef.current) return;
+    holdInTakeRef.current = false;
+    handleRestartPress();
+  }, [handleRestartPress]);
   const onRemoteHold = useCallback(() => {
+    holdInTakeRef.current = status === 'recording';
     if (cameraSleeping) return wakeCamera();
     noteActivity();
     handleRemoteHold();
-  }, [cameraSleeping, wakeCamera, noteActivity, handleRemoteHold]);
+  }, [status, cameraSleeping, wakeCamera, noteActivity, handleRemoteHold]);
   useRemoteControl({
     // Only on the camera screen itself: never on the permission or
     // "no camera" screens, where a press must not start a take.
@@ -637,8 +692,8 @@ export function TeleprompterScreen() {
       appIsActive &&
       !anySheetOpen,
     onPress: onRemotePress,
-    onDoublePress: onRemoteDoublePress,
     onHold: onRemoteHold,
+    onLongHold: onRemoteLongHold,
   });
   const handleRemoteControlChange = useCallback(
     (remoteControl: boolean) => {
@@ -761,6 +816,8 @@ export function TeleprompterScreen() {
           preparing={status === 'countdown' || status === 'starting'}
           onReachedEndChange={setReachedEnd}
           onScrollFinished={handleScrollFinished}
+          checkpoint={settings.checkpoint}
+          onCheckpointPress={handleCheckpointPress}
           palette={overlayColors}
           onHoldChange={handleHoldChange}
           onFooterBottomChange={setFooterBottom}
@@ -877,7 +934,7 @@ export function TeleprompterScreen() {
           <Text style={styles.sleepTitle}>Camera paused to save battery</Text>
           <Text style={styles.sleepHint}>
             {settings.remoteControl && remoteKeysSupported
-              ? 'Tap anywhere or press the remote to continue'
+              ? 'Tap to continue, or press the remote to record'
               : 'Tap anywhere to continue'}
           </Text>
         </Pressable>

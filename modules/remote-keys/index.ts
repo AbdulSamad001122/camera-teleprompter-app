@@ -5,6 +5,10 @@ export interface RemoteKeyEvent {
   keyCode: number;
   /** Android auto-repeat count while a key is held (0 for the first down). */
   repeatCount: number;
+  /** When the key moved, ms since boot. Missing in builds before it was added. */
+  eventTime?: number;
+  /** Android cancelled the key press (e.g. another window took over). */
+  canceled?: boolean;
 }
 
 interface RemoteKeysNativeModule {

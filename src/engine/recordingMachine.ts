@@ -55,7 +55,8 @@ export function recordingReducer(state: RecordingState, action: RecordingAction)
       return { ...state, countdown: state.countdown - 1 };
     }
     case 'CANCEL_COUNTDOWN': {
-      if (state.status !== 'countdown') return state;
+      // While starting, nothing is being recorded yet.
+      if (state.status !== 'countdown' && state.status !== 'starting') return state;
       return initialRecordingState;
     }
     case 'BEGIN_START': {

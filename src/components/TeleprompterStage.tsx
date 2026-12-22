@@ -40,10 +40,14 @@ export interface TeleprompterStageProps {
   practicing?: boolean;
   /** Show the script's play/pause button. */
   showPlayButton?: boolean;
-  /** True during the countdown, so the script shows from its first line. */
+  /** True during the countdown, so the script shows from where it will start. */
   preparing?: boolean;
   onReachedEndChange: (reachedEnd: boolean) => void;
   onScrollFinished: () => void;
+  /** Where takes start (character index in the script); null for the top. */
+  checkpoint?: number | null;
+  /** The flag button was pressed; see ScriptOverlay. */
+  onCheckpointPress?: (checkpoint: number | null) => void;
   /** Overlay colours from Settings (defaults to the dark theme). */
   palette?: OverlayPalette;
   /** A press on the script counts as holding the screen. */
@@ -103,6 +107,8 @@ export function TeleprompterStage({
   preparing,
   onReachedEndChange,
   onScrollFinished,
+  checkpoint,
+  onCheckpointPress,
   palette,
   onHoldChange,
   footer,
@@ -296,6 +302,8 @@ export function TeleprompterStage({
           dragEnabled={dragEnabled}
           onReachedEndChange={onReachedEndChange}
           onScrollFinished={onScrollFinished}
+          checkpoint={checkpoint}
+          onCheckpointPress={onCheckpointPress}
           palette={palette}
           onHoldChange={onHoldChange}
         />

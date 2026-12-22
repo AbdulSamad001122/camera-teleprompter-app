@@ -90,6 +90,9 @@ class RemoteKeysModule : Module() {
       putString("action", action)
       putInt("keyCode", event.keyCode)
       putInt("repeatCount", event.repeatCount)
+      // When the key really moved, so timing is right even if JS is busy.
+      putDouble("eventTime", event.eventTime.toDouble())
+      putBoolean("canceled", event.isCanceled)
     }
     sendEvent(EVENT_NAME, body)
     return true

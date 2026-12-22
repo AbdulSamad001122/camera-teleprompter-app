@@ -2,34 +2,50 @@
  * Turns raw key-down / key-up events from a Bluetooth shutter remote into the
  * gestures the app uses:
  *
- * - press:  one short click — start / stop recording. Reported DOUBLE_MS after
- *           the click, once it is clear no second click is coming.
- * - double: two quick clicks — throw the take away and start again. The second
- *           click counts however long it is held (never a press + hold).
- * - hold:   the button kept down for HOLD_MS — fires once, while still held,
- *           so the user feels it work without waiting to let go.
+ * - press:    one short click — start / stop recording. Reported as soon as
+ *             the button comes up; there is no second click to wait for.
+ * - hold:     the button kept down for HOLD_MS — stop / resume the script.
+ * - longHold: still down at LONG_HOLD_MS — throw the take away and start
+ *             again. Always follows a hold.
+ *
+ * Holds fire while the button is still down, so the user feels them work
+ * without waiting to let go, and a hold never also counts as a press: a
+ * restart can not be mistaken for a stop, however the timing works out.
  *
  * Remotes are noisy: many send two different keys for one click (Volume Up
  * and Enter, for iOS and Android at once), and held keys auto-repeat. So only
  * the first key that goes down starts a click, repeats are ignored, and a
  * DIFFERENT key arriving within DUPLICATE_MS of a click is the same click
- * reported twice. The SAME key again is a real second click (a double),
- * unless it comes back within BOUNCE_MS — too fast for a finger.
+ * reported twice. The SAME key again is a new click, unless it comes back
+ * within BOUNCE_MS — too fast for a finger.
+ *
+ * Key-ups can get lost on the way (a Bluetooth hiccup). A lost one must never
+ * swallow later clicks, nor look like a button held long enough to restart.
  */
 
 export const REMOTE_HOLD_MS = 600;
-export const REMOTE_DOUBLE_MS = 350;
-// Longer than DOUBLE_MS: a remote's late second key must never pass for the
-// second click of a double (that would throw a good take away).
+export const REMOTE_LONG_HOLD_MS = 2000;
 export const REMOTE_DUPLICATE_MS = 450;
 export const REMOTE_BOUNCE_MS = 50;
+/**
+ * Android repeats a held key about 20 times a second. If the repeats came and
+ * then stopped for this long, the button is no longer down.
+ */
+export const REMOTE_REPEAT_LOST_MS = 500;
 
-export type RemoteGesture = 'press' | 'double' | 'hold';
+export type RemoteGesture = 'press' | 'hold' | 'longHold';
 
 export interface RemoteKeyInput {
   action: 'down' | 'up';
   keyCode: number;
   repeatCount: number;
+  /**
+   * When the key moved, in ms on the phone's own clock. Unlike the time it is
+   * handled here, it is right even if the app was busy. Missing in older builds.
+   */
+  eventTime?: number;
+  /** Android gave up on the key (e.g. another window opened): not a click. */
+  canceled?: boolean;
 }
 
 export interface RemoteGestureTimers {
@@ -49,120 +65,80 @@ export function createRemoteGestureDetector(
   timers: RemoteGestureTimers,
   {
     holdMs = REMOTE_HOLD_MS,
-    doubleMs = REMOTE_DOUBLE_MS,
+    longHoldMs = REMOTE_LONG_HOLD_MS,
     duplicateMs = REMOTE_DUPLICATE_MS,
     bounceMs = REMOTE_BOUNCE_MS,
+    repeatLostMs = REMOTE_REPEAT_LOST_MS,
   } = {},
 ): RemoteGestureDetector {
-  // The key of the click that is down right now.
+  // The key of the click that is down right now, and since when.
   let activeKey: number | null = null;
-  let holdTimer: unknown = null;
+  let downAt = 0;
   let held = false;
-  // A first click is waiting to see whether a second one follows.
-  let pendingPress: unknown = null;
-  // The click now down is the second of a double.
-  let secondClick = false;
+  let holdTimer: unknown = null;
+  let longHoldTimer: unknown = null;
+  // When the held key last repeated (handling time); null if it never did.
+  let lastRepeatAt: number | null = null;
   // The key and end time of the last click, to tell a remote's duplicate
-  // report apart from a real second click.
+  // report apart from a real new click.
   let lastKey: number | null = null;
   let lastEndAt = Number.NEGATIVE_INFINITY;
-  // A duplicate key went down; ignore it until it comes back up.
-  const ignoredKeys = new Set<number>();
-  // The click is over but its duplicate key is still down: the double window
-  // waits until that key comes up too.
-  let pendingOnDuplicate = false;
 
-  const clearHold = () => {
+  const endClick = () => {
     if (holdTimer !== null) timers.clearTimeout(holdTimer);
+    if (longHoldTimer !== null) timers.clearTimeout(longHoldTimer);
     holdTimer = null;
-  };
-  const clearPending = () => {
-    if (pendingPress !== null) timers.clearTimeout(pendingPress);
-    pendingPress = null;
-  };
-
-  const startPending = () => {
-    pendingPress = timers.setTimeout(() => {
-      pendingPress = null;
-      onGesture('press');
-    }, doubleMs);
-  };
-
-  const reset = () => {
-    clearHold();
-    clearPending();
-    pendingOnDuplicate = false;
+    longHoldTimer = null;
     activeKey = null;
     held = false;
-    secondClick = false;
-    ignoredKeys.clear();
+    lastRepeatAt = null;
   };
 
   const handle = (event: RemoteKeyInput) => {
     const { action, keyCode, repeatCount } = event;
+    const time = event.eventTime ?? timers.now();
 
     if (action === 'down') {
-      // Auto-repeat of a held key: the hold timer is already running.
-      if (repeatCount > 0 || keyCode === activeKey) return;
-      const sinceLast = timers.now() - lastEndAt;
-      // A second key while one is down, another key right after a click, or
-      // the same key bouncing: the same physical click reported twice.
-      if (
-        activeKey !== null ||
-        (keyCode !== lastKey && sinceLast < duplicateMs) ||
-        (keyCode === lastKey && sinceLast < bounceMs)
-      ) {
-        ignoredKeys.add(keyCode);
-        if (activeKey === null && pendingPress !== null) {
-          clearPending();
-          pendingOnDuplicate = true;
-        }
+      // Auto-repeat of a held key: the hold timers are already running.
+      if (repeatCount > 0) {
+        if (keyCode === activeKey) lastRepeatAt = timers.now();
+        return;
+      }
+      if (activeKey !== null) {
+        // Soon after the first key: the remote's second key for this click.
+        // The same key at once: a bouncing button.
+        if (time - downAt < (keyCode === activeKey ? bounceMs : duplicateMs)) return;
+        // Otherwise the last key-up never arrived: this is a new click.
+        endClick();
+      } else if (time - lastEndAt < (keyCode === lastKey ? bounceMs : duplicateMs)) {
         return;
       }
       activeKey = keyCode;
-      held = false;
-      secondClick = pendingPress !== null || pendingOnDuplicate;
-      pendingOnDuplicate = false;
-      clearPending();
-      // The second click of a double is reported on release, never as a hold.
-      if (secondClick) return;
+      downAt = time;
       holdTimer = timers.setTimeout(() => {
         holdTimer = null;
-        if (activeKey === null) return;
         held = true;
         onGesture('hold');
       }, holdMs);
+      longHoldTimer = timers.setTimeout(() => {
+        longHoldTimer = null;
+        if (lastRepeatAt !== null && timers.now() - lastRepeatAt > repeatLostMs) return;
+        onGesture('longHold');
+      }, longHoldMs);
       return;
     }
 
-    // action === 'up'
-    if (ignoredKeys.delete(keyCode)) {
-      // The duplicate key of a click that already ended (some remotes send
-      // the second key late, or one key as a short pulse and the other for as
-      // long as the button is down): the click really ends now.
-      if (pendingOnDuplicate && ignoredKeys.size === 0) {
-        pendingOnDuplicate = false;
-        lastEndAt = timers.now();
-        startPending();
-      }
-      return;
-    }
+    // action === 'up'. Any other key is a duplicate, or its click is over.
     if (keyCode !== activeKey) return;
     const wasHeld = held;
-    const wasSecond = secondClick;
-    clearHold();
-    activeKey = null;
-    held = false;
-    secondClick = false;
+    const duration = time - downAt;
+    endClick();
     lastKey = keyCode;
-    lastEndAt = timers.now();
-    if (wasHeld) return;
-    if (wasSecond) {
-      onGesture('double');
-      return;
-    }
-    startPending();
+    lastEndAt = time;
+    if (wasHeld || event.canceled) return;
+    // Held long enough, but the app was too busy to notice in time.
+    onGesture(duration >= holdMs ? 'hold' : 'press');
   };
 
-  return { handle, reset };
+  return { handle, reset: endClick };
 }

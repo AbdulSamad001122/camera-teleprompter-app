@@ -2273,7 +2273,7 @@ describe('battery saving', () => {
     expect(mockCameraProps!.isActive).toBe(true);
   });
 
-  it('never sleeps during a take, and a remote press only wakes it', async () => {
+  it('never sleeps during a take, and a remote press wakes it and starts the take', async () => {
     await seedSettings({ script: 'Hello there' });
     await renderMainScreen();
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
@@ -2295,9 +2295,12 @@ describe('battery saving', () => {
     });
     await advance(400);
     expect(screen.queryByTestId('camera-sleep-overlay')).toBeNull();
-    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
-    await advance(4000);
-    expect(recorder.startRecording.mock.calls.length).toBe(startsBefore);
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    expect(mockCameraProps!.isActive).toBe(true);
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(recorder.startRecording.mock.calls.length).toBe(startsBefore + 1);
   });
 
   it('does not count time spent outside the app, so you come back to a live camera', async () => {
@@ -2679,32 +2682,19 @@ describe('bluetooth remote', () => {
     await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
   }
 
-  async function remoteClick(): Promise<void> {
+  async function remoteClick(settleMs = 400): Promise<void> {
     await act(async () => {
       mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
       mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
     });
-    // Past the double-press window, so it counts as one press.
-    await advance(400);
+    await advance(settleMs);
   }
 
-  async function remoteDoubleClick(): Promise<void> {
-    await act(async () => {
-      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
-      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
-    });
-    await advance(150);
-    await act(async () => {
-      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
-      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
-    });
-  }
-
-  async function remoteHold(): Promise<void> {
+  async function remoteHold(ms = 700): Promise<void> {
     await act(async () => {
       mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
     });
-    await advance(700);
+    await advance(ms);
     await act(async () => {
       mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
     });
@@ -2738,7 +2728,7 @@ describe('bluetooth remote', () => {
     expect(recorder.startRecording).not.toHaveBeenCalled();
   });
 
-  it('double press during a take throws it away and counts down to a new one', async () => {
+  it('holding for 2 seconds during a take throws it away and counts down to a new one', async () => {
     await renderWithScript();
     await remoteClick();
     await advance(1000);
@@ -2748,7 +2738,7 @@ describe('bluetooth remote', () => {
 
     const next = createFakeRecorder();
     mockCreateRecorder.mockReturnValue(next);
-    await remoteDoubleClick();
+    await remoteHold(2000);
     expect(within(screen.getByTestId('countdown-overlay')).getByText('3')).toBeOnTheScreen();
     expect(screen.getByText('Take discarded — starting again')).toBeOnTheScreen();
     expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
@@ -2766,33 +2756,92 @@ describe('bluetooth remote', () => {
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
   });
 
-  it('extra clicks right after a remote restart do not cancel the new countdown', async () => {
+  it('a shorter hold never restarts, and quick clicks only stop and save the take', async () => {
     await renderWithScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await remoteHold(1900);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
+
+    // The old double click: one stop, no discarded take and no new one.
+    await remoteClick(150);
+    await remoteClick(150);
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+    await act(async () => recorder.finish());
+    await remoteClick(150);
+    expect(mockSaveToGallery).toHaveBeenCalledTimes(1);
+    expect(mockDiscardRecording).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    // A second later a click starts the next take as usual.
+    await advance(1000);
     await remoteClick();
-    await advance(1000);
-    await advance(1000);
-    await advance(1000);
-    mockCreateRecorder.mockReturnValue(createFakeRecorder());
-    await remoteDoubleClick();
-    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
-    // A third click, then a second double "to make sure".
-    await advance(150);
-    await remoteClick();
-    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
-    await remoteDoubleClick();
-    await advance(400);
     expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
   });
 
-  it('double press when not recording just starts a take', async () => {
+  it('remembers a press made while the last take is still saving', async () => {
     await renderWithScript();
-    await remoteDoubleClick();
+    await pressRecordAndWaitForCountdownEnd();
+    await remoteClick(1500);
+    expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+    await remoteClick();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Saving — the next take starts right after');
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+
+    const next = createFakeRecorder();
+    mockCreateRecorder.mockReturnValue(next);
+    await act(async () => recorder.finish());
+    expect(mockSaveToGallery).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(next.startRecording).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts a slow press as a press wherever holding has no meaning', async () => {
+    await renderMainScreen(); // no script
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await remoteHold(700);
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    await remoteHold(700);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    await advance(4000);
+    expect(recorder.startRecording).not.toHaveBeenCalled();
+  });
+
+  it('a press while the take is still starting calls it off, and the next one works', async () => {
+    await renderWithScript();
+    let deliver: (value: FakeRecorder) => void = () => {};
+    mockCreateRecorder.mockReturnValueOnce(
+      new Promise<FakeRecorder>((resolve) => {
+        deliver = resolve;
+      }),
+    );
+    await pressRecordAndWaitForCountdownEnd();
+    await remoteClick();
+    // A new take is already counting down when the old recorder turns up.
+    await remoteClick();
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    const late = createFakeRecorder();
+    await act(async () => deliver(late));
+    expect(late.startRecording).not.toHaveBeenCalled();
     await advance(1000);
     await advance(1000);
     await advance(1000);
     expect(recorder.startRecording).toHaveBeenCalledTimes(1);
-    expect(mockDiscardRecording).not.toHaveBeenCalled();
+    expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+  });
+
+  it('does not start the next take when saving the last one failed', async () => {
+    await renderWithScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await remoteClick(1500);
+    await remoteClick();
+    mockSaveToGallery.mockRejectedValueOnce(new Error('disk full'));
+    await act(async () => recorder.finish());
+    await advance(500);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(screen.getByTestId('toast')).toHaveTextContent(/save the recording/);
   });
 
   it('hold stops the script during a take and hold again resumes it', async () => {
@@ -2801,13 +2850,13 @@ describe('bluetooth remote', () => {
 
     await remoteHold();
     expect(screen.getByTestId('paused-badge')).toBeOnTheScreen();
-    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped — hold again to resume');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped — keep holding to restart');
     // A hold is not a press: the take keeps recording.
     expect(recorder.stopRecording).not.toHaveBeenCalled();
 
     await remoteHold();
     expect(screen.queryByTestId('paused-badge')).toBeNull();
-    expect(screen.getByTestId('toast')).toHaveTextContent('Script resumed');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script resumed — keep holding to restart');
     expect(recorder.stopRecording).not.toHaveBeenCalled();
   });
 
@@ -2860,13 +2909,13 @@ describe('bluetooth remote', () => {
     expect(offset()).toBeCloseTo(0, 5);
 
     await remoteHold();
-    expect(screen.getByTestId('toast')).toHaveTextContent('Script scrolling — hold again to stop');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script scrolling — keep holding to restart');
     await advance(1000);
     const moved = offset();
     expect(moved).toBeLessThan(0);
 
     await remoteHold();
-    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped');
+    expect(screen.getByTestId('toast')).toHaveTextContent('Script stopped — keep holding to restart');
     const stopped = offset();
     await advance(1000);
     expect(offset()).toBeCloseTo(stopped, 3);
@@ -2884,5 +2933,201 @@ describe('bluetooth remote', () => {
   it('starts switched off when it was turned off before', async () => {
     await renderWithScript({ remoteControl: false });
     expect(mockRemoteListener).toBeNull();
+  });
+});
+
+describe('script checkpoint', () => {
+  // Ten one-line paragraphs, 100 px apart.
+  const PARTS = Array.from({ length: 10 }, (_, i) => `Part ${i} words`);
+  const SCRIPT = PARTS.join('\n');
+  const indexOfPart = (part: number) => SCRIPT.indexOf(`Part ${part}`);
+
+  async function layoutText(lineHeight = 100, parts = PARTS): Promise<void> {
+    const text = screen.getByTestId('script-text');
+    await fireEvent(text, 'layout', {
+      nativeEvent: {
+        layout: { x: 0, y: 0, width: 320, height: parts.length * lineHeight },
+      },
+    });
+    await fireEvent(text, 'textLayout', {
+      nativeEvent: {
+        lines: parts.map((part, i) => ({
+          text: i < parts.length - 1 ? `${part}\n` : part,
+          y: i * lineHeight,
+          height: lineHeight,
+        })),
+      },
+    });
+  }
+
+  async function renderScript(extra: Record<string, unknown> = {}): Promise<void> {
+    await seedSettings({ script: SCRIPT, wpm: 120, fontSize: 36, ...extra });
+    await renderMainScreen();
+    await fireEvent(screen.getByTestId('script-viewport'), 'layout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 362, height: 300 } },
+    });
+    await layoutText();
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+  }
+
+  function offsetNow(): number {
+    const style = StyleSheet.flatten(
+      screen.getByTestId('script-content').props.style as StyleProp<ViewStyle>,
+    ) as { transform?: { translateY?: number }[] };
+    return -(style.transform?.[0]?.translateY ?? 0);
+  }
+
+  function markerTop(): number {
+    return (
+      StyleSheet.flatten(
+        screen.getByTestId('checkpoint-marker').props.style as StyleProp<ViewStyle>,
+      ) as { top: number }
+    ).top;
+  }
+
+  /** Scroll the script by hand by `distance` px (down the script if positive). */
+  async function scrollBy(distance: number): Promise<void> {
+    const viewport = screen.getByTestId('script-viewport');
+    const step = distance > 0 ? -10 : 10;
+    await fireEvent(viewport, 'responderGrant', { nativeEvent: { pageY: 1000 } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 1000 + step } });
+    await fireEvent(viewport, 'responderMove', { nativeEvent: { pageY: 1000 + step - distance } });
+    await fireEvent(viewport, 'responderRelease', { nativeEvent: { pageY: 1000 } });
+  }
+
+  const pressFlag = () => fireEvent.press(screen.getByTestId('checkpoint-button'));
+
+  it('starts, restarts and stops at the checkpoint', async () => {
+    await renderScript();
+    expect(screen.queryByTestId('checkpoint-marker')).toBeNull();
+    await scrollBy(320);
+    await pressFlag();
+    // Snapped to the start of the nearest line, marked, and saved.
+    expect(offsetNow()).toBeCloseTo(300, 5);
+    expect(markerTop()).toBeCloseTo(306, 5);
+    expect(lastStored().checkpoint).toBe(indexOfPart(3));
+    expect(screen.getByText('Checkpoint set — recording starts here')).toBeOnTheScreen();
+
+    // Scrolled away by hand: the countdown brings it back.
+    await scrollBy(-300);
+    expect(offsetNow()).toBeCloseTo(0, 5);
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(offsetNow()).toBeCloseTo(300, 5);
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(offsetNow()).toBeGreaterThan(310);
+
+    const next = createFakeRecorder();
+    mockCreateRecorder.mockReturnValue(next);
+    await fireEvent.press(screen.getByTestId('restart-button'));
+    expect(offsetNow()).toBeCloseTo(300, 5);
+    await act(async () => recorder.finish('/cache/bad.mp4'));
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    await advance(1000);
+    expect(next.startRecording).toHaveBeenCalledTimes(1);
+    expect(offsetNow()).toBeGreaterThan(310);
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => next.finish());
+    expect(offsetNow()).toBeCloseTo(300, 5);
+  });
+
+  it('marks the next part during a take without moving the script', async () => {
+    await renderScript({ checkpoint: indexOfPart(2) });
+    expect(offsetNow()).toBeCloseTo(200, 5);
+    await pressRecordAndWaitForCountdownEnd();
+    // Right after the start, a press keeps the checkpoint instead of removing it.
+    await pressFlag();
+    expect(lastStored().checkpoint).toBe(indexOfPart(2));
+
+    await scrollBy(300);
+    const reading = offsetNow();
+    await pressFlag();
+    expect(offsetNow()).toBeCloseTo(reading, 5);
+    expect(lastStored().checkpoint).toBe(indexOfPart(5));
+    expect(screen.getByText('Checkpoint set — the next take starts here')).toBeOnTheScreen();
+    expect(screen.queryByTestId('paused-badge')).toBeNull();
+
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => recorder.finish());
+    expect(offsetNow()).toBeCloseTo(500, 5);
+  });
+
+  it('removes the checkpoint when its line is flagged again', async () => {
+    await renderScript({ checkpoint: indexOfPart(4) });
+    await pressFlag();
+    expect(screen.queryByTestId('checkpoint-marker')).toBeNull();
+    expect(lastStored().checkpoint).toBeNull();
+    expect(screen.getByText('Checkpoint removed — starting from the top')).toBeOnTheScreen();
+    // Still showing that line, so a mistaken press can be undone.
+    expect(offsetNow()).toBeCloseTo(400, 5);
+    await pressRecordAndWaitForCountdownEnd();
+    expect(offsetNow()).toBeLessThan(50);
+  });
+
+  it('can start from the very last line and reads it before the end', async () => {
+    await renderScript();
+    await scrollBy(5000);
+    await pressFlag();
+    expect(lastStored().checkpoint).toBe(indexOfPart(9));
+    expect(offsetNow()).toBeCloseTo(900, 5);
+    await pressRecordAndWaitForCountdownEnd();
+    await advance(300);
+    expect(offsetNow()).toBeGreaterThan(900);
+    expect(screen.queryByTestId('finished-badge')).toBeNull();
+    await advance(3000);
+    expect(screen.getByTestId('finished-badge')).toBeOnTheScreen();
+  });
+
+  it('explains what to do at the top, and hides the flag while a take starts', async () => {
+    await renderScript();
+    await pressFlag();
+    expect(
+      screen.getByText('Scroll to the line to start from, then tap the flag'),
+    ).toBeOnTheScreen();
+    expect(screen.queryByTestId('checkpoint-marker')).toBeNull();
+    await fireEvent.press(screen.getByTestId('record-button'));
+    expect(screen.queryByTestId('checkpoint-button')).toBeNull();
+  });
+
+  it('stays on the same words when the font size changes', async () => {
+    await renderScript({ checkpoint: indexOfPart(3) });
+    await fireEvent.press(screen.getByTestId('font-size-button'));
+    await fireEvent.press(screen.getByTestId('font-size-increase'));
+    await layoutText(120);
+    expect(offsetNow()).toBeCloseTo(360, 5);
+    expect(markerTop()).toBeCloseTo(366, 5);
+  });
+
+  it('follows its words through a script edit, and goes when they are deleted', async () => {
+    await renderScript({ checkpoint: indexOfPart(3) });
+    const save = async (script: string) => {
+      await fireEvent.press(screen.getByTestId('script-button'));
+      await fireEvent.changeText(screen.getByTestId('script-input'), script);
+      await fireEvent.press(screen.getByTestId('script-save-button'));
+      await advance(500);
+    };
+    const edited = `New intro\n${SCRIPT}`;
+    await save(edited);
+    await layoutText(100, ['New intro', ...PARTS]);
+    expect(lastStored().checkpoint).toBe(edited.indexOf('Part 3'));
+    expect(offsetNow()).toBeCloseTo(400, 5);
+
+    // Its line becomes the first one: that is the top, and nothing is "gone".
+    await save(SCRIPT.slice(indexOfPart(3)));
+    expect(lastStored().checkpoint).toBeNull();
+    expect(screen.queryByText(/its line is gone/)).toBeNull();
+    await save(SCRIPT);
+    await layoutText();
+    await scrollBy(300);
+    await pressFlag();
+
+    await save('Something completely different for the next video');
+    expect(lastStored().checkpoint).toBeNull();
+    expect(screen.getByText('Checkpoint removed — its line is gone')).toBeOnTheScreen();
   });
 });

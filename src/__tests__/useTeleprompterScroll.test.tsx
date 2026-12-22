@@ -247,4 +247,107 @@ describe('useTeleprompterScroll', () => {
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
   });
+
+  it('starts a take from the start offset and returns to it when the take ends', async () => {
+    const props = makeProps({ isActive: false, startOffset: 200 });
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+
+    await rerender({ ...props, isActive: true });
+    expect(offsetOf(result)).toBe(200);
+    expect(result.current.getOffset()).toBe(200);
+    await ticks(10);
+    expect(offsetOf(result)).toBeCloseTo(200 + 10 * tickDistance(12), 5);
+
+    // Moving the start mid-take does not move the text under the reader.
+    await rerender({ ...props, isActive: true, startOffset: 300 });
+    expect(offsetOf(result)).toBeCloseTo(200 + 10 * tickDistance(12), 5);
+
+    await rerender({ ...props, isActive: false, startOffset: 300 });
+    expect(offsetOf(result)).toBe(300);
+    expect(result.current.getOffset()).toBe(300);
+  });
+
+  it('replays practice from the start offset after it reached the end', async () => {
+    const props = makeProps({ isActive: false, startOffset: 200 });
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+    await act(async () => result.current.scrollTo(600));
+    await rerender({ ...props, practicing: true });
+    expect(offsetOf(result)).toBe(200);
+  });
+
+  // 1000 px of text of which 600 px scroll by, so the last 400 px stay on
+  // screen; 50 px lines.
+  const TAIL = { textHeight: 1000, lineHeight: 50 };
+
+  it('scrolls by hand to the last line, but still ends at the usual place', async () => {
+    const onFinished = jest.fn();
+    const props = makeProps({ isActive: false, onFinished, ...TAIL });
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+    await act(async () => result.current.scrollTo(5000));
+    expect(offsetOf(result)).toBe(950);
+
+    await rerender({ ...props, isActive: true });
+    await act(async () => result.current.scrollTo(599));
+    expect(result.current.reachedEnd).toBe(false);
+    await ticks(5);
+    expect(offsetOf(result)).toBe(600);
+    expect(result.current.reachedEnd).toBe(true);
+    expect(onFinished).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([590, 600, 800, 950])(
+    'reads on to the real end when a take starts at %i, on the last screen',
+    async (startOffset) => {
+      const onFinished = jest.fn();
+      const props = makeProps({ isActive: false, onFinished, startOffset, ...TAIL });
+      const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+      await rerender({ ...props, isActive: true });
+      await ticks(30);
+      expect(offsetOf(result)).toBeCloseTo(startOffset + 30 * tickDistance(12), 5);
+      expect(result.current.reachedEnd).toBe(false);
+      expect(onFinished).not.toHaveBeenCalled();
+      await ticks(1200);
+      expect(offsetOf(result)).toBe(1000);
+      expect(onFinished).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('replays practice from a start on the last screen instead of stopping at once', async () => {
+    const props = makeProps({ isActive: false, startOffset: 590, ...TAIL });
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+    await act(async () => result.current.scrollTo(590));
+    await rerender({ ...props, practicing: true });
+    await ticks(1200);
+    expect(result.current.reachedEnd).toBe(true);
+    await rerender({ ...props, practicing: false });
+    await rerender({ ...props, practicing: true });
+    expect(offsetOf(result)).toBe(590);
+    await ticks(100);
+    expect(result.current.reachedEnd).toBe(false);
+  });
+
+  it('keeps the same line at the top when the text grows mid-take', async () => {
+    const props = makeProps({ isActive: false, startOffset: 500, ...TAIL });
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+    await rerender({ ...props, isActive: true });
+    // 1.2x the text, but 1.33x the scroll range.
+    const bigger = { ...props, isActive: true, textHeight: 1200, scrollableHeight: 800, lineHeight: 60 };
+    await rerender(bigger);
+    expect(offsetOf(result)).toBeCloseTo(600, 5);
+    // A taller card alone does not move the text.
+    await rerender({ ...bigger, scrollableHeight: 700 });
+    expect(offsetOf(result)).toBeCloseTo(600, 5);
+  });
+
+  it('goes on scrolling when bigger text leaves more to read after the end', async () => {
+    const props = makeProps(TAIL);
+    const { result, rerender } = await renderHook(useTeleprompterScroll, { initialProps: props });
+    await act(async () => result.current.scrollTo(600));
+    expect(result.current.reachedEnd).toBe(true);
+    await rerender({ ...props, textHeight: 1200, scrollableHeight: 800, lineHeight: 60 });
+    expect(offsetOf(result)).toBeCloseTo(720, 5);
+    expect(result.current.reachedEnd).toBe(false);
+    await ticks(5);
+    expect(offsetOf(result)).toBeGreaterThan(720);
+  });
 });

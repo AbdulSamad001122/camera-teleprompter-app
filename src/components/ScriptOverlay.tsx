@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -8,8 +8,15 @@ import {
   type GestureResponderEvent,
   type GestureResponderHandlers,
   type LayoutChangeEvent,
+  type TextProps,
 } from 'react-native';
 
+import {
+  checkpointAtOffset,
+  mapLinesToScript,
+  offsetOfCheckpoint,
+  type ScriptLine,
+} from '../engine/checkpoint';
 import {
   computeOverlayPaddings,
   computeScrollableHeight,
@@ -84,7 +91,7 @@ export interface ScriptOverlayProps {
    * take; hidden while a take starts or saves.
    */
   showPlayButton?: boolean;
-  /** True during the countdown: a hand-scrolled script jumps back to the top. */
+  /** True during the countdown: a hand-scrolled script jumps back to its start. */
   preparing?: boolean;
   /** Dragging is only allowed while idle. */
   dragEnabled: boolean;
@@ -92,6 +99,14 @@ export interface ScriptOverlayProps {
   onReachedEndChange: (reachedEnd: boolean) => void;
   /** Called once when the script reaches its end during a take. */
   onScrollFinished: () => void;
+  /** Where takes start (character index in the script); null for the top. */
+  checkpoint?: number | null;
+  /**
+   * The flag button was pressed: a script position to start takes from, null
+   * to remove the checkpoint, or 0 when the script is already at the top and
+   * there is nothing to mark. No button is shown without it.
+   */
+  onCheckpointPress?: (checkpoint: number | null) => void;
   /** Background, fade and text colours chosen in Settings. */
   palette?: OverlayPalette;
   /**
@@ -126,6 +141,8 @@ export function ScriptOverlay({
   dragEnabled,
   onReachedEndChange,
   onScrollFinished,
+  checkpoint = null,
+  onCheckpointPress,
   palette = DEFAULT_PALETTE,
   onHoldChange,
   preparing = false,
@@ -138,6 +155,14 @@ export function ScriptOverlay({
   // The measured text height plus the font size it was measured
   // at, so a mid-take font change can be bridged until the next layout pass.
   const [measured, setMeasured] = useState({ height: 0, fontSize });
+
+  // Where each line sits, for placing the checkpoint. Tagged with what was
+  // laid out, so lines from before an edit or a font change are not used.
+  const [lineLayout, setLineLayout] = useState<{
+    script: string;
+    fontSize: number;
+    lines: ScriptLine[] | null;
+  } | null>(null);
 
   const viewportHeight = viewport.height;
   const viewportWidth = viewport.width;
@@ -202,10 +227,32 @@ export function ScriptOverlay({
     [fontSize],
   );
 
+  const handleLinesLayout = useCallback<NonNullable<TextProps['onTextLayout']>>(
+    (event) => {
+      const lines = mapLinesToScript(script, event.nativeEvent.lines);
+      setLineLayout({ script, fontSize, lines });
+    },
+    [script, fontSize],
+  );
+  const scriptLines =
+    lineLayout?.script === script && lineLayout.fontSize === fontSize ? lineLayout.lines : null;
+  const checkpointOffset = useMemo(
+    () => offsetOfCheckpoint(script, checkpoint, scriptLines, effectiveTextHeight),
+    [script, checkpoint, scriptLines, effectiveTextHeight],
+  );
+  // Any line can be the start, down to the last one at the top of the card.
+  const startOffset =
+    scrollableHeight > 0
+      ? Math.min(checkpointOffset, Math.max(scrollableHeight, effectiveTextHeight - lineHeight))
+      : 0;
+
   const { offset, reachedEnd, scrollTo, getOffset } = useTeleprompterScroll({
     wordCount: paceWordCount,
     wpm,
     scrollableHeight,
+    startOffset,
+    textHeight: effectiveTextHeight,
+    lineHeight,
     isActive: recording,
     practicing: practicing && !recording,
     isPaused: paused || dragging,
@@ -224,17 +271,32 @@ export function ScriptOverlay({
     holding: boolean;
   } | null>(null);
 
-  // A take always starts from the first line, so show it during the
-  // countdown; and if a finger is still on the script when the offset is
+  // True while the script rests at its start (checkpoint or top), rather than
+  // where a finger or a practice run left it. It then follows the start as the
+  // layout changes: on app launch, font size, card height, script edits.
+  const restingRef = useRef(true);
+  useLayoutEffect(() => {
+    restingRef.current = !recording;
+  }, [recording]);
+  useLayoutEffect(() => {
+    if (practicing) restingRef.current = false;
+  }, [practicing]);
+  useLayoutEffect(() => {
+    if (preparing) restingRef.current = true;
+  }, [preparing]);
+  useLayoutEffect(() => {
+    if (restingRef.current && !recording) scrollTo(startOffset);
+  }, [startOffset, scrollableHeight, preparing, recording, scrollTo]);
+
+  // A take always starts from there, so it shows during the countdown; and if a finger is still on the script when the offset is
   // reset (countdown or take start), re-anchor the drag so it does not jump.
   useEffect(() => {
-    if (preparing) scrollTo(0);
     const gesture = gestureRef.current;
     if (gesture) {
       gesture.startY = gesture.lastY;
-      gesture.startOffset = 0;
+      gesture.startOffset = getOffset();
     }
-  }, [preparing, recording, scrollTo]);
+  }, [preparing, recording, getOffset]);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHoldTimer = useCallback(() => {
     if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
@@ -290,6 +352,7 @@ export function ScriptOverlay({
         return;
       }
       // Finger up → text moves up (later lines), like any scroll view.
+      restingRef.current = false;
       scrollTo(gesture.startOffset - (pageY - gesture.startY));
     },
     [getOffset, scrollTo, clearHoldTimer],
@@ -313,6 +376,46 @@ export function ScriptOverlay({
     },
     [clearHoldTimer],
   );
+
+  // ------------------------------------------------------------ checkpoint
+  // Marks the line at the top of the card. Outside a take, pressing it again
+  // on that line removes it; during a take it only ever marks, so a press
+  // just after starting from the checkpoint cannot throw it away.
+  const handleCheckpointPress = useCallback(() => {
+    if (!onCheckpointPress) return;
+    const current = getOffset();
+    if (
+      !recording &&
+      checkpoint !== null &&
+      Math.abs(current - startOffset) <= lineHeight / 2
+    ) {
+      // The text stays where it is, so a mistaken press can be undone.
+      restingRef.current = false;
+      onCheckpointPress(null);
+      return;
+    }
+    const next = checkpointAtOffset(script, current, scriptLines, effectiveTextHeight);
+    if (next === 0) {
+      onCheckpointPress(checkpoint === null || recording ? 0 : null);
+      return;
+    }
+    if (!recording && !practicing) restingRef.current = true;
+    onCheckpointPress(next);
+    // Same line as before: nothing changes, so line it up again here.
+    if (next === checkpoint && restingRef.current) scrollTo(startOffset);
+  }, [
+    onCheckpointPress,
+    getOffset,
+    recording,
+    practicing,
+    checkpoint,
+    startOffset,
+    lineHeight,
+    script,
+    scriptLines,
+    effectiveTextHeight,
+    scrollTo,
+  ]);
 
   useEffect(() => {
     onReachedEndChange(reachedEnd);
@@ -376,11 +479,12 @@ export function ScriptOverlay({
           },
         ]}
         onLayout={handleTextLayout}
+        onTextLayout={handleLinesLayout}
       >
         {script}
       </Text>
     ),
-    [script, fontSize, lineHeight, palette.text, palette.textShadow, handleTextLayout],
+    [script, fontSize, lineHeight, palette.text, palette.textShadow, handleTextLayout, handleLinesLayout],
   );
 
   const showFinished = recording && reachedEnd && !paused;
@@ -454,6 +558,17 @@ export function ScriptOverlay({
             ]}
           >
             {scriptText}
+            {checkpoint !== null ? (
+              <View
+                testID="checkpoint-marker"
+                style={[
+                  styles.checkpointMarker,
+                  { top: paddings.top + checkpointOffset, height: lineHeight },
+                ]}
+              >
+                <Ionicons name="flag" size={13} color={colors.success} />
+              </View>
+            ) : null}
           </View>
         ) : (
           <View style={styles.emptyState} testID="script-empty-state" pointerEvents="none">
@@ -488,7 +603,35 @@ export function ScriptOverlay({
         </View>
       ) : null}
 
-      {/* After the viewport so it sits above the draggable script. */}
+      {/* After the viewport so they sit above the draggable script. */}
+      {showPlayButton &&
+      hasScript &&
+      onCheckpointPress &&
+      (scrollableHeight > 0 || checkpoint !== null) ? (
+        <Pressable
+          testID="checkpoint-button"
+          onPress={handleCheckpointPress}
+          accessibilityRole="button"
+          accessibilityLabel="Script checkpoint"
+          accessibilityHint={
+            checkpoint === null
+              ? 'Takes will start from the line at the top of the script card'
+              : 'Moves the checkpoint to the line at the top of the script card, or removes it if it is already there'
+          }
+          accessibilityState={{ selected: checkpoint !== null }}
+          style={styles.checkpointButton}
+        >
+          {({ pressed }) => (
+            <View style={[styles.pauseChip, pressed && styles.pauseButtonPressed]}>
+              <Ionicons
+                name={checkpoint === null ? 'flag-outline' : 'flag'}
+                size={15}
+                color={checkpoint === null ? colors.text : colors.success}
+              />
+            </View>
+          )}
+        </Pressable>
+      ) : null}
       {showPlayButton && hasScript ? (
         <Pressable
           testID="script-pause-button"
@@ -574,6 +717,24 @@ const styles = StyleSheet.create({
     right: 0,
     width: 48,
     height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkpointButton: {
+    // The same touch target in the opposite corner.
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    width: 48,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  checkpointMarker: {
+    // In the margin beside the line, so it never covers the words.
+    position: 'absolute',
+    left: 0,
+    width: CONTENT_HORIZONTAL_PADDING,
     alignItems: 'center',
     justifyContent: 'center',
   },

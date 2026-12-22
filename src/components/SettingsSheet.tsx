@@ -544,7 +544,7 @@ export function SettingsSheet({
               <SwitchRow
                 icon="bluetooth-outline"
                 title="Shutter remote"
-                subtitle="Press: record / stop · Double: restart · Hold: pause script"
+                subtitle="Press: record / stop · Hold: pause script · Hold 2 sec: restart"
                 value={remoteControl}
                 onChange={onRemoteControlChange}
                 testIDPrefix="remote-control"

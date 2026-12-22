@@ -11,35 +11,35 @@ export interface RemoteControlOptions {
   enabled: boolean;
   /** One short click. */
   onPress: () => void;
-  /** Two quick clicks. */
-  onDoublePress: () => void;
   /** Button held down (fires once, while still held). */
   onHold: () => void;
+  /** Button still held about 2 s after going down; always follows onHold. */
+  onLongHold: () => void;
 }
 
 /**
  * Listens to a Bluetooth shutter remote (or the phone's volume buttons) and
- * reports presses, double presses and holds. While disabled, the keys are left alone so the
- * volume buttons keep working normally.
+ * reports presses, holds and long holds. While disabled, the keys are left
+ * alone so the volume buttons keep working normally.
  */
 export function useRemoteControl({
   enabled,
   onPress,
-  onDoublePress,
   onHold,
+  onLongHold,
 }: RemoteControlOptions): void {
-  const handlersRef = useRef({ onPress, onDoublePress, onHold });
+  const handlersRef = useRef({ onPress, onHold, onLongHold });
   useEffect(() => {
-    handlersRef.current = { onPress, onDoublePress, onHold };
-  }, [onPress, onDoublePress, onHold]);
+    handlersRef.current = { onPress, onHold, onLongHold };
+  }, [onPress, onHold, onLongHold]);
 
   useEffect(() => {
     if (!enabled) return;
     const detector = createRemoteGestureDetector(
       (gesture) => {
         if (gesture === 'press') handlersRef.current.onPress();
-        else if (gesture === 'double') handlersRef.current.onDoublePress();
-        else handlersRef.current.onHold();
+        else if (gesture === 'hold') handlersRef.current.onHold();
+        else handlersRef.current.onLongHold();
       },
       {
         setTimeout: (callback, ms) => setTimeout(callback, ms),

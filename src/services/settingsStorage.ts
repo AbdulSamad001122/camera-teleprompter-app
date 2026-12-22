@@ -1,5 +1,6 @@
 import { BRIGHTNESS_DEFAULT, clampBrightness } from '../engine/cameraExposure';
 import { ZOOM_DEFAULT, clampZoom } from '../engine/cameraZoom';
+import { sanitizeCheckpoint } from '../engine/checkpoint';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import {
@@ -42,6 +43,11 @@ export function isHoldMode(value: unknown): value is HoldMode {
 export interface AppSettings {
   /** Teleprompter script text. Empty until the user adds one. */
   script: string;
+  /**
+   * Where takes start: a character index into the script, or null for the
+   * top. Only valid for the script it is saved with.
+   */
+  checkpoint: number | null;
   /** Scroll speed in words per minute. */
   wpm: number;
   /** Script font size in logical pixels. */
@@ -98,6 +104,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   showCenterGuide: true,
   showLevelLine: true,
   mirrorVideo: false,
+  checkpoint: null,
   remoteControl: true,
   brightness: BRIGHTNESS_DEFAULT,
   zoom: ZOOM_DEFAULT,
@@ -185,6 +192,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
 
   return {
     script,
+    checkpoint: sanitizeCheckpoint(record.checkpoint, script),
     wpm,
     fontSize,
     overlayPosition,

@@ -377,7 +377,8 @@ export function useVideoRecording(
         failTake('Couldn’t start recording. Please try again.', error);
       }
     } finally {
-      startingRef.current = false;
+      // A cancelled start must not unlock the one that came after it.
+      if (attempt === attemptRef.current) startingRef.current = false;
     }
   }, [failTake, finalizeTake]);
 
@@ -406,8 +407,11 @@ export function useVideoRecording(
   }, []);
 
   const cancel = useCallback(() => {
-    if (stateRef.current.status !== 'countdown') return;
+    const { status } = stateRef.current;
+    // Until its recorder exists, a starting take can still be called off.
+    if (status !== 'countdown' && !(status === 'starting' && recorderRef.current === null)) return;
     attemptRef.current += 1;
+    startingRef.current = false;
     dispatch({ type: 'CANCEL_COUNTDOWN' });
     hapticSelection();
   }, []);

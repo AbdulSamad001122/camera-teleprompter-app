@@ -9,7 +9,9 @@ A React Native (Expo) camera teleprompter for Android (iOS project files are con
 - Script editor sheet to paste, write, clear and save the script. Script, speed, font size, overlay position and chosen quality persist locally.
 - Reading speed in words per minute (WPM) on a slider. Pixel scroll speed is derived from the measured text height, so the reading time stays the same at any font size.
 - **Hold anywhere on the preview or script to pause scrolling; release to resume.** Recording keeps running while paused.
-- Record / stop control with a **3-second countdown** before recording and automatic scrolling begin. Tap the countdown to cancel. Scrolling resets to the top whenever a take is not running.
+- Record / stop control with a **3-second countdown** before recording and automatic scrolling begin. Tap the countdown to cancel. Scrolling returns to the checkpoint (or the top) whenever a take is not running.
+- **Bluetooth shutter remote** (or the volume buttons): press to record / stop, hold to stop or resume the script, keep holding for 2 seconds to throw the take away and start again. A press while a take is still saving starts the next one right after.
+- **Script checkpoint** for recording in parts: scroll to a line and tap the flag in the script card's bottom-left corner. Every take and restart then starts from that line. Tap it during a take to mark where the next part begins; tap it again on the marked line to remove it. It is saved, and stays on the same words when the font size or script changes.
 - Saved recordings go to the system gallery in an album named **TeleprompterCam**, with audio when the microphone is available.
 - Quality presets:
   - 1080p · 30 fps · ~12 Mbps (default, always offered)
@@ -19,7 +21,7 @@ A React Native (Expo) camera teleprompter for Android (iOS project files are con
 - Screen stays awake while the app is open.
 - Camera and microphone permission flows, gallery save errors, camera errors and end-of-script are surfaced with toasts/badges.
 
-Out of scope for v1: voice-follow scrolling, timed mode, rig mirror/flip modes, Bluetooth remotes, script library, pause/resume mid-recording, picture-in-picture.
+Out of scope for v1: voice-follow scrolling, timed mode, rig mirror/flip modes, script library, pause/resume mid-recording, picture-in-picture.
 
 ## Requirements
 
@@ -89,7 +91,7 @@ For a local release APK without EAS or GitHub: `npx expo prebuild --platform and
 | Speed slider (WPM) | Sets reading pace from 60 to 240 WPM in 5 WPM steps. |
 | Overlay handle | Drag up/down to move the script near the lens while idle. Disabled during a take. |
 | Hold anywhere else | Freezes scrolling while held (the Paused badge appears); releasing resumes. The recording timer keeps running. |
-| Record button | Starts the 3-second countdown, then records and scrolls. Stop ends the take, resets the script to the top and saves the file. |
+| Record button | Starts the 3-second countdown, then records and scrolls. Stop ends the take, returns the script to the checkpoint (or the top) and saves the file. |
 
 Microphone access is requested once after the camera is granted. If the microphone is denied, recording still works without sound and a notice appears with a link to system settings.
 
@@ -141,6 +143,7 @@ index.ts                             Expo root entry
 src/
   theme.ts                           Colors, spacing, radii, shadows
   engine/                            Pure, framework-free logic (unit tested)
+    checkpoint.ts                    Script checkpoint: line lookup, keeping it through edits
     scrollEngine.ts                  WPM/speed maths, clamping, overlay paddings, word count
     quality.ts                       Presets and camera capability filtering/fallback
     recordingMachine.ts              Recording state machine and transition guards
