@@ -27,6 +27,7 @@ describe('sanitizeSettings', () => {
       textColor: '#FFE066',
       showCenterGuide: false,
       showLevelLine: false,
+      mirrorVideo: true,
       remoteControl: false,
       brightness: 1.5,
       zoom: 1.6,
@@ -62,6 +63,8 @@ describe('sanitizeSettings', () => {
     expect(DEFAULT_SETTINGS.showCenterGuide).toBe(true);
     expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
     expect(DEFAULT_SETTINGS.showLevelLine).toBe(true);
+    expect(DEFAULT_SETTINGS.mirrorVideo).toBe(false);
+    expect(sanitizeSettings({ mirrorVideo: 'yes' }).mirrorVideo).toBe(false);
     expect(sanitizeSettings({ showLevelLine: 'no' }).showLevelLine).toBe(true);
     expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
     expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import {
   Camera,
   type CameraDevice,
@@ -16,11 +16,10 @@ export interface CameraStageProps {
   device: CameraDevice | undefined;
   videoOutput: CameraVideoOutput;
   fps: number;
-  /**
-   * Front camera: the saved video is mirrored, while the preview on screen
-   * shows the true (unmirrored) view.
-   */
-  mirrored: boolean;
+  /** The front camera is in use (see previewNeedsUnmirroring). */
+  isFront: boolean;
+  /** Save front-camera videos mirrored; the preview stays unmirrored. */
+  mirrorVideo?: boolean;
   /** False while the app is in the background, which releases the camera. */
   isActive: boolean;
   /** Brightness in exposure stops (EV); clamped to what the device supports. */
@@ -52,19 +51,34 @@ export function cameraConstraints(fps: number, lowNoise = true): Constraint[] {
 }
 
 /**
+ * Whether the preview view has to be flipped back by hand to show the true
+ * view. VisionCamera applies one `mirrorMode` to the video and the preview,
+ * so mirroring the saved video mirrors the preview too. Android 12 and older
+ * also ignore the preview's setting and always mirror the front camera on
+ * screen; Android 13+ (API 33) and iOS obey it.
+ */
+export function previewNeedsUnmirroring(
+  isFront: boolean,
+  mirrorVideo: boolean,
+  os: string = Platform.OS,
+  version: number = Number(Platform.Version),
+): boolean {
+  return isFront && (mirrorVideo || (os === 'android' && version < 33));
+}
+
+/**
  * Full-screen camera preview.
  *
- * VisionCamera applies one `mirrorMode` to every output, the preview
- * included. On the front camera it is `"on"`, so the recorded file is
- * mirrored; the preview view is then flipped back with `scaleX: -1`, so while
- * recording the screen shows the true view (raise your right hand and it
- * appears on the left). The back camera is never mirrored.
+ * The preview always shows the true view, as another person would see it
+ * (raise your right hand and it appears on the left), and so does the saved
+ * video, unless "Mirror saved video" is on for the front camera.
  */
 export const CameraStage = memo(function CameraStage({
   device,
   videoOutput,
   fps,
-  mirrored,
+  isFront,
+  mirrorVideo = false,
   isActive,
   brightness = 0,
   zoom = 1,
@@ -166,12 +180,12 @@ export const CameraStage = memo(function CameraStage({
         ref={cameraRef}
         onStarted={handleStarted}
         onStopped={handleStopped}
-        style={[StyleSheet.absoluteFill, mirrored && styles.mirrored]}
+        style={[StyleSheet.absoluteFill, previewNeedsUnmirroring(isFront, mirrorVideo) && styles.unmirrored]}
         device={device}
         isActive={isActive}
         outputs={outputs}
         constraints={constraints}
-        mirrorMode={mirrored ? 'on' : 'off'}
+        mirrorMode={isFront && mirrorVideo ? 'on' : 'off'}
         // Gentler focus hunting, so refocusing doesn't pulse in the video.
         enableSmoothAutoFocus={device.supportsSmoothAutoFocus === true}
         orientationSource="interface"
@@ -186,7 +200,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     backgroundColor: '#05060A',
   },
-  mirrored: {
+  unmirrored: {
     transform: [{ scaleX: -1 }],
   },
 });

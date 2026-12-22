@@ -49,6 +49,9 @@ export interface SettingsSheetProps {
   onCenterGuideChange: (value: boolean) => void;
   showLevelLine: boolean;
   onLevelLineChange: (value: boolean) => void;
+  /** Save front-camera videos mirrored. */
+  mirrorVideo: boolean;
+  onMirrorVideoChange: (value: boolean) => void;
   /** Bluetooth shutter remote / volume buttons control the app. */
   remoteControl?: boolean;
   onRemoteControlChange?: (value: boolean) => void;
@@ -321,6 +324,8 @@ export function SettingsSheet({
   onCenterGuideChange,
   showLevelLine,
   onLevelLineChange,
+  mirrorVideo,
+  onMirrorVideoChange,
   remoteControl = true,
   onRemoteControlChange,
   brightness = BRIGHTNESS_DEFAULT,
@@ -473,6 +478,16 @@ export function SettingsSheet({
             onChange={onLevelLineChange}
             testIDPrefix="level-line"
             accessibilityLabel="Camera level line"
+          />
+          <Divider />
+          <SwitchRow
+            icon="swap-horizontal-outline"
+            title="Mirror saved video"
+            subtitle="Front camera only"
+            value={mirrorVideo}
+            onChange={onMirrorVideoChange}
+            testIDPrefix="mirror-video"
+            accessibilityLabel="Mirror saved front camera videos"
           />
         </Card>
 

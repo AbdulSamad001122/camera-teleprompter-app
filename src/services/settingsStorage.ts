@@ -66,6 +66,8 @@ export interface AppSettings {
   showCenterGuide: boolean;
   /** Show a level line that shows how far the camera is tilted. */
   showLevelLine: boolean;
+  /** Save front-camera videos mirrored, like a selfie (the preview never is). */
+  mirrorVideo: boolean;
   /**
    * A Bluetooth shutter remote (and the volume buttons) controls the app:
    * press to record / stop, hold to stop or resume the script.
@@ -95,6 +97,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textColor: TEXT_COLOR_DEFAULT,
   showCenterGuide: true,
   showLevelLine: true,
+  mirrorVideo: false,
   remoteControl: true,
   brightness: BRIGHTNESS_DEFAULT,
   zoom: ZOOM_DEFAULT,
@@ -158,6 +161,8 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     typeof record.showLevelLine === 'boolean'
       ? record.showLevelLine
       : DEFAULT_SETTINGS.showLevelLine;
+  const mirrorVideo =
+    typeof record.mirrorVideo === 'boolean' ? record.mirrorVideo : DEFAULT_SETTINGS.mirrorVideo;
   const remoteControl =
     typeof record.remoteControl === 'boolean'
       ? record.remoteControl
@@ -192,6 +197,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     textColor,
     showCenterGuide,
     showLevelLine,
+    mirrorVideo,
     remoteControl,
     brightness,
     zoom,

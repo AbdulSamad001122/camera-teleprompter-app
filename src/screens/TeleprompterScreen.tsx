@@ -150,7 +150,7 @@ export function TeleprompterScreen() {
   const preferredDevice = facing === 'front' ? frontDevice : backDevice;
   const fallbackDevice = facing === 'front' ? backDevice : frontDevice;
   const device = preferredDevice ?? fallbackDevice;
-  const isMirrored = device?.position === 'front';
+  const isFrontCamera = device?.position === 'front';
   const canFlip = frontDevice != null && backDevice != null;
 
   const availablePresets = useMemo(() => getAvailableQualityPresets(device), [device]);
@@ -424,6 +424,14 @@ export function TeleprompterScreen() {
   const handleLevelLineChange = useCallback(
     (showLevelLine: boolean) => {
       updateSettings({ showLevelLine });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
+  const handleMirrorVideoChange = useCallback(
+    (mirrorVideo: boolean) => {
+      updateSettings({ mirrorVideo });
       void saveSettingsNow();
       hapticSelection();
     },
@@ -705,7 +713,8 @@ export function TeleprompterScreen() {
         device={device}
         videoOutput={videoOutput}
         fps={preset.fps}
-        mirrored={isMirrored}
+        isFront={isFrontCamera}
+        mirrorVideo={settings.mirrorVideo}
         // Off while asleep, and behind the script editor (it hides the preview).
         isActive={appIsActive && !cameraSleeping && !(scriptOpen && status === 'idle')}
         brightness={settings.brightness}
@@ -840,6 +849,8 @@ export function TeleprompterScreen() {
         onCenterGuideChange={handleCenterGuideChange}
         showLevelLine={settings.showLevelLine}
         onLevelLineChange={handleLevelLineChange}
+        mirrorVideo={settings.mirrorVideo}
+        onMirrorVideoChange={handleMirrorVideoChange}
         remoteControl={settings.remoteControl}
         onRemoteControlChange={remoteKeysSupported ? handleRemoteControlChange : undefined}
         brightness={settings.brightness}
