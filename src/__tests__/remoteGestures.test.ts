@@ -1,6 +1,7 @@
 import {
   createRemoteGestureDetector,
   REMOTE_BOUNCE_MS,
+  REMOTE_DELETE_HOLD_MS,
   REMOTE_DUPLICATE_MS,
   REMOTE_HOLD_MS,
   REMOTE_LONG_HOLD_MS,
@@ -71,8 +72,27 @@ describe('remote gestures', () => {
     down();
     keepHolding(REMOTE_LONG_HOLD_MS);
     expect(gestures).toEqual(['hold', 'longHold']);
+    keepHolding(REMOTE_DELETE_HOLD_MS - REMOTE_LONG_HOLD_MS - 50);
+    up();
+    jest.advanceTimersByTime(5000);
+    expect(gestures).toEqual(['hold', 'longHold']);
+  });
+
+  it('reports a delete hold once when the button stays down after the long hold', () => {
+    const { gestures, down, up, keepHolding } = setup();
+    down();
+    keepHolding(REMOTE_DELETE_HOLD_MS);
+    expect(gestures).toEqual(['hold', 'longHold', 'deleteHold']);
     keepHolding(3000);
     up();
+    jest.advanceTimersByTime(5000);
+    expect(gestures).toEqual(['hold', 'longHold', 'deleteHold']);
+  });
+
+  it('does not take a key-up lost after the long hold for a delete hold', () => {
+    const { gestures, down, keepHolding } = setup();
+    down();
+    keepHolding(REMOTE_LONG_HOLD_MS + 100);
     jest.advanceTimersByTime(5000);
     expect(gestures).toEqual(['hold', 'longHold']);
   });

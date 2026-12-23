@@ -24,6 +24,8 @@ export interface CameraStageProps {
   zoom?: number;
   /** Prefer the lower-noise binned sensor mode (off for 4K). */
   lowNoise?: boolean;
+  /** Save front-camera videos flipped, not as the preview shows them. */
+  flipSavedVideo?: boolean;
   onError: (error: Error) => void;
 }
 
@@ -49,10 +51,10 @@ export function cameraConstraints(fps: number, lowNoise = true): Constraint[] {
 /**
  * Full-screen camera preview.
  *
- * Mirroring works like a phone's own selfie camera: the front preview is a
- * mirror (your right hand is on the right), while the saved video shows you
- * as other people see you, so text reads correctly. The back camera is never
- * mirrored.
+ * The front preview is always a mirror (your right hand is on the right), like
+ * a phone's own selfie camera. The saved video looks the same as the preview,
+ * unless `flipSavedVideo` is on: then it shows you as other people see you,
+ * so text reads correctly. The back camera is never mirrored.
  *
  * Never flip this view with a `scaleX: -1` style: the platform already
  * mirrors the front preview itself, and Android draws it on a SurfaceView,
@@ -66,6 +68,7 @@ export const CameraStage = memo(function CameraStage({
   brightness = 0,
   zoom = 1,
   lowNoise = true,
+  flipSavedVideo = false,
   onError,
 }: CameraStageProps) {
   const cameraRef = useRef<CameraRef>(null);
@@ -145,6 +148,17 @@ export const CameraStage = memo(function CameraStage({
     startedRef.current = false;
   }, []);
 
+  // Every new session (another quality or `flipSavedVideo`) comes with a new
+  // controller that knows nothing of the zoom and brightness. It can arrive
+  // after `onStarted`, or without one, so apply them again here too.
+  const attachCamera = useCallback(
+    (camera: CameraRef | null) => {
+      cameraRef.current = camera;
+      if (camera?.controller && startedRef.current) handleStarted();
+    },
+    [handleStarted],
+  );
+
   const outputs = useMemo(() => [videoOutput], [videoOutput]);
   const constraints = useMemo(() => cameraConstraints(fps, lowNoise), [fps, lowNoise]);
 
@@ -160,7 +174,7 @@ export const CameraStage = memo(function CameraStage({
       testID="camera-stage"
     >
       <Camera
-        ref={cameraRef}
+        ref={attachCamera}
         onStarted={handleStarted}
         onStopped={handleStopped}
         style={StyleSheet.absoluteFill}
@@ -168,10 +182,12 @@ export const CameraStage = memo(function CameraStage({
         isActive={isActive}
         outputs={outputs}
         constraints={constraints}
-        // Preview only: the platform's default, which mirrors front cameras.
+        // Preview only, whatever the settings say: the platform's default,
+        // which mirrors front cameras.
         previewMirrorMode="auto"
-        // The recording: never mirrored, on either camera.
-        mirrorMode="off"
+        // The recording: 'auto' matches the preview on both cameras, 'off'
+        // flips the front camera back.
+        mirrorMode={flipSavedVideo ? 'off' : 'auto'}
         // Gentler focus hunting, so refocusing doesn't pulse in the video.
         enableSmoothAutoFocus={device.supportsSmoothAutoFocus === true}
         orientationSource="interface"

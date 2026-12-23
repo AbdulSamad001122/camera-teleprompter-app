@@ -7,6 +7,8 @@
  * - hold:     the button kept down for HOLD_MS — stop / resume the script.
  * - longHold: still down at LONG_HOLD_MS — throw the take away and start
  *             again. Always follows a hold.
+ * - deleteHold: still down at DELETE_HOLD_MS — throw the take away and do not
+ *             start again. Always follows a long hold.
  *
  * Holds fire while the button is still down, so the user feels them work
  * without waiting to let go, and a hold never also counts as a press: a
@@ -25,6 +27,8 @@
 
 export const REMOTE_HOLD_MS = 600;
 export const REMOTE_LONG_HOLD_MS = 2000;
+/** Before the 3 second countdown a long hold starts has run out. */
+export const REMOTE_DELETE_HOLD_MS = 4000;
 export const REMOTE_DUPLICATE_MS = 450;
 export const REMOTE_BOUNCE_MS = 50;
 /**
@@ -33,7 +37,7 @@ export const REMOTE_BOUNCE_MS = 50;
  */
 export const REMOTE_REPEAT_LOST_MS = 500;
 
-export type RemoteGesture = 'press' | 'hold' | 'longHold';
+export type RemoteGesture = 'press' | 'hold' | 'longHold' | 'deleteHold';
 
 export interface RemoteKeyInput {
   action: 'down' | 'up';
@@ -66,6 +70,7 @@ export function createRemoteGestureDetector(
   {
     holdMs = REMOTE_HOLD_MS,
     longHoldMs = REMOTE_LONG_HOLD_MS,
+    deleteHoldMs = REMOTE_DELETE_HOLD_MS,
     duplicateMs = REMOTE_DUPLICATE_MS,
     bounceMs = REMOTE_BOUNCE_MS,
     repeatLostMs = REMOTE_REPEAT_LOST_MS,
@@ -77,6 +82,7 @@ export function createRemoteGestureDetector(
   let held = false;
   let holdTimer: unknown = null;
   let longHoldTimer: unknown = null;
+  let deleteHoldTimer: unknown = null;
   // When the held key last repeated (handling time); null if it never did.
   let lastRepeatAt: number | null = null;
   // The key and end time of the last click, to tell a remote's duplicate
@@ -87,12 +93,18 @@ export function createRemoteGestureDetector(
   const endClick = () => {
     if (holdTimer !== null) timers.clearTimeout(holdTimer);
     if (longHoldTimer !== null) timers.clearTimeout(longHoldTimer);
+    if (deleteHoldTimer !== null) timers.clearTimeout(deleteHoldTimer);
     holdTimer = null;
     longHoldTimer = null;
+    deleteHoldTimer = null;
     activeKey = null;
     held = false;
     lastRepeatAt = null;
   };
+
+  // The repeats came and then stopped: the key-up got lost on the way.
+  const keyUpLost = () =>
+    lastRepeatAt !== null && timers.now() - lastRepeatAt > repeatLostMs;
 
   const handle = (event: RemoteKeyInput) => {
     const { action, keyCode, repeatCount } = event;
@@ -122,8 +134,13 @@ export function createRemoteGestureDetector(
       }, holdMs);
       longHoldTimer = timers.setTimeout(() => {
         longHoldTimer = null;
-        if (lastRepeatAt !== null && timers.now() - lastRepeatAt > repeatLostMs) return;
+        if (keyUpLost()) return;
         onGesture('longHold');
+        // Counted from the long hold, so the two can never run together.
+        deleteHoldTimer = timers.setTimeout(() => {
+          deleteHoldTimer = null;
+          if (!keyUpLost()) onGesture('deleteHold');
+        }, deleteHoldMs - longHoldMs);
       }, longHoldMs);
       return;
     }

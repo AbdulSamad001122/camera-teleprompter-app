@@ -49,6 +49,9 @@ export interface SettingsSheetProps {
   onCenterGuideChange: (value: boolean) => void;
   showLevelLine: boolean;
   onLevelLineChange: (value: boolean) => void;
+  /** Flip saved front-camera videos (the preview never changes). */
+  flipSavedVideo: boolean;
+  onFlipSavedVideoChange: (value: boolean) => void;
   /** Bluetooth shutter remote / volume buttons control the app. */
   remoteControl?: boolean;
   onRemoteControlChange?: (value: boolean) => void;
@@ -321,6 +324,8 @@ export function SettingsSheet({
   onCenterGuideChange,
   showLevelLine,
   onLevelLineChange,
+  flipSavedVideo,
+  onFlipSavedVideoChange,
   remoteControl = true,
   onRemoteControlChange,
   brightness = BRIGHTNESS_DEFAULT,
@@ -474,6 +479,16 @@ export function SettingsSheet({
             testIDPrefix="level-line"
             accessibilityLabel="Camera level line"
           />
+          <Divider />
+          <SwitchRow
+            icon="swap-horizontal-outline"
+            title="Flip saved video"
+            subtitle="Front camera only. Off: saved just like the preview."
+            value={flipSavedVideo}
+            onChange={onFlipSavedVideoChange}
+            testIDPrefix="flip-saved-video"
+            accessibilityLabel="Flip saved front camera videos"
+          />
         </Card>
 
         {/* ---------------------------------------------------- Pausing */}
@@ -529,7 +544,7 @@ export function SettingsSheet({
               <SwitchRow
                 icon="bluetooth-outline"
                 title="Shutter remote"
-                subtitle="Press: record / stop · Hold: pause script · Hold 2 sec: restart"
+                subtitle="Press: record / stop · Hold: pause script · 2 sec: restart · 4 sec: delete"
                 value={remoteControl}
                 onChange={onRemoteControlChange}
                 testIDPrefix="remote-control"

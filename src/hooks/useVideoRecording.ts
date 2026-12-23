@@ -37,6 +37,11 @@ export interface VideoRecordingController {
    */
   restart: () => void;
   /**
+   * Throw the active take away (never saved to the gallery) and go back to
+   * idle. Ignored unless actually recording.
+   */
+  discard: () => void;
+  /**
    * Pause or resume the video file itself (same file, paused part is left
    * out). Idempotent and safe to call on every render; ignored unless a take
    * is recording.
@@ -99,7 +104,7 @@ export function useVideoRecording(
   const startingRef = useRef(false);
   const stopRequestedRef = useRef(false);
   const mountedRef = useRef(true);
-  // A restarted take: which attempt is being thrown away, and how to finish
+  // A restarted or deleted take: which attempt is being thrown away, and how to finish
   // it once its recorder reports the file (or fails).
   const discardRef = useRef<{ attempt: number; finish: (filePath?: string) => void } | null>(
     null,
@@ -328,7 +333,7 @@ export function useVideoRecording(
     dispatch({ type: 'BEGIN_START' });
 
     try {
-      // After a restart, the discarded recorder must finish before the
+      // After a restart or delete, the discarded recorder must finish before the
       // camera can record again.
       const pendingDiscard = pendingDiscardRef.current;
       if (pendingDiscard) {
@@ -427,13 +432,13 @@ export function useVideoRecording(
     });
   }, [failTake]);
 
-  const restart = useCallback(() => {
+  const throwAway = useCallback((next: 'RESTART' | 'DISCARD') => {
     if (stateRef.current.status !== 'recording' || stopRequestedRef.current) return;
     const recorder = recorderRef.current;
     if (!recorder) return;
 
     // Detach the current take: its file is deleted when it arrives, and the
-    // new take (a fresh attempt) waits for it before recording.
+    // next take (a fresh attempt) waits for it before recording.
     const discardedAttempt = attemptRef.current;
     let resolveDone: () => void = () => {};
     const done = new Promise<void>((resolve) => {
@@ -462,7 +467,7 @@ export function useVideoRecording(
     recorderRef.current = null;
     attemptRef.current += 1;
     stopRequestedRef.current = false;
-    dispatch({ type: 'RESTART' });
+    dispatch({ type: next });
     hapticImpact('medium');
     void Promise.resolve()
       .then(() => recorder.stopRecording())
@@ -471,6 +476,8 @@ export function useVideoRecording(
         finish();
       });
   }, []);
+  const restart = useCallback(() => throwAway('RESTART'), [throwAway]);
+  const discard = useCallback(() => throwAway('DISCARD'), [throwAway]);
 
   return {
     status: state.status,
@@ -480,6 +487,7 @@ export function useVideoRecording(
     cancel,
     stop,
     restart,
+    discard,
     setVideoPaused,
     videoPaused,
   };

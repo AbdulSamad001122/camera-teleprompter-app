@@ -27,6 +27,7 @@ describe('sanitizeSettings', () => {
       textColor: '#FFE066',
       showCenterGuide: false,
       showLevelLine: false,
+      flipSavedVideo: true,
       checkpoint: 3,
       remoteControl: false,
       brightness: 1.5,
@@ -69,6 +70,8 @@ describe('sanitizeSettings', () => {
     expect(sanitizeSettings({ checkpoint: 4 }).checkpoint).toBeNull();
     // A switch from older versions: dropped, so it can never flip a video.
     expect(sanitizeSettings({ mirrorVideo: true })).not.toHaveProperty('mirrorVideo');
+    expect(DEFAULT_SETTINGS.flipSavedVideo).toBe(false);
+    expect(sanitizeSettings({ flipSavedVideo: 'yes' }).flipSavedVideo).toBe(false);
     expect(sanitizeSettings({ showLevelLine: 'no' }).showLevelLine).toBe(true);
     expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
     expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();

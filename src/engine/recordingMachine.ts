@@ -4,7 +4,7 @@
  *   idle -> countdown -> starting -> recording -> stopping -> saving -> idle
  *              |   ^                   |
  *              |   +---- restart ------+   (take discarded, not saved)
- *              +--- cancel ----------->+--- failure ---> idle
+ *              +--- cancel ----------->+--- failure / discard ---> idle
  *
  * Every transition is guarded, so late native callbacks or double taps can
  * never move the UI into an illegal state.
@@ -33,6 +33,8 @@ export type RecordingAction =
   | { type: 'STOP' }
   /** Throw the current take away and count down to a new one. */
   | { type: 'RESTART'; seconds?: number }
+  /** Throw the current take away and go back to idle. */
+  | { type: 'DISCARD' }
   | { type: 'FINALIZE' }
   | { type: 'FINISHED' }
   | { type: 'FAILED' };
@@ -79,6 +81,10 @@ export function recordingReducer(state: RecordingState, action: RecordingAction)
       if (state.status !== 'recording') return state;
       const seconds = action.seconds ?? COUNTDOWN_SECONDS;
       return { status: 'countdown', countdown: Math.max(0, Math.floor(seconds)), startedAt: null };
+    }
+    case 'DISCARD': {
+      if (state.status !== 'recording') return state;
+      return initialRecordingState;
     }
     case 'FINALIZE': {
       if (state.status !== 'stopping') return state;

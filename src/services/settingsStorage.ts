@@ -73,6 +73,12 @@ export interface AppSettings {
   /** Show a level line that shows how far the camera is tilted. */
   showLevelLine: boolean;
   /**
+   * Front camera: flip the saved video, so it shows you as other people see
+   * you and text reads correctly. Off saves it exactly as the preview looks.
+   * Never changes the preview itself.
+   */
+  flipSavedVideo: boolean;
+  /**
    * A Bluetooth shutter remote (and the volume buttons) controls the app:
    * press to record / stop, hold to stop or resume the script.
    */
@@ -101,6 +107,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   textColor: TEXT_COLOR_DEFAULT,
   showCenterGuide: true,
   showLevelLine: true,
+  flipSavedVideo: false,
   checkpoint: null,
   remoteControl: true,
   brightness: BRIGHTNESS_DEFAULT,
@@ -165,6 +172,10 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     typeof record.showLevelLine === 'boolean'
       ? record.showLevelLine
       : DEFAULT_SETTINGS.showLevelLine;
+  const flipSavedVideo =
+    typeof record.flipSavedVideo === 'boolean'
+      ? record.flipSavedVideo
+      : DEFAULT_SETTINGS.flipSavedVideo;
   const remoteControl =
     typeof record.remoteControl === 'boolean'
       ? record.remoteControl
@@ -200,6 +211,7 @@ export function sanitizeSettings(raw: unknown): AppSettings {
     textColor,
     showCenterGuide,
     showLevelLine,
+    flipSavedVideo,
     remoteControl,
     brightness,
     zoom,

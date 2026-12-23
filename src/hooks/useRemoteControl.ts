@@ -15,6 +15,8 @@ export interface RemoteControlOptions {
   onHold: () => void;
   /** Button still held about 2 s after going down; always follows onHold. */
   onLongHold: () => void;
+  /** Button still held about 4 s after going down; always follows onLongHold. */
+  onDeleteHold: () => void;
 }
 
 /**
@@ -27,11 +29,12 @@ export function useRemoteControl({
   onPress,
   onHold,
   onLongHold,
+  onDeleteHold,
 }: RemoteControlOptions): void {
-  const handlersRef = useRef({ onPress, onHold, onLongHold });
+  const handlersRef = useRef({ onPress, onHold, onLongHold, onDeleteHold });
   useEffect(() => {
-    handlersRef.current = { onPress, onHold, onLongHold };
-  }, [onPress, onHold, onLongHold]);
+    handlersRef.current = { onPress, onHold, onLongHold, onDeleteHold };
+  }, [onPress, onHold, onLongHold, onDeleteHold]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -39,7 +42,8 @@ export function useRemoteControl({
       (gesture) => {
         if (gesture === 'press') handlersRef.current.onPress();
         else if (gesture === 'hold') handlersRef.current.onHold();
-        else handlersRef.current.onLongHold();
+        else if (gesture === 'longHold') handlersRef.current.onLongHold();
+        else handlersRef.current.onDeleteHold();
       },
       {
         setTimeout: (callback, ms) => setTimeout(callback, ms),

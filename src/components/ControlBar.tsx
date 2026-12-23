@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { isRecordingLocked, type RecordingStatus } from '../engine/recordingMachine';
@@ -38,6 +38,8 @@ export interface ControlBarProps {
    * Shown next to the stop button while recording.
    */
   onRestartPress?: () => void;
+  /** Delete the current take without saving it (record button dragged down). */
+  onDiscard: () => void;
   /** Opens the Settings page (also where the video quality is chosen). */
   onOpenSettings?: () => void;
   micPermissionMissing: boolean;
@@ -158,6 +160,7 @@ export function ControlBar({
   recordDisabled,
   onRecordPress,
   onRestartPress,
+  onDiscard,
   onOpenSettings,
   micPermissionMissing,
   onEnableMic,
@@ -167,6 +170,8 @@ export function ControlBar({
   canFlip = false,
 }: ControlBarProps) {
   const locked = isRecordingLocked(status);
+  // The bin under the record button takes the hint's place while it shows.
+  const [binShown, setBinShown] = useState(false);
   const adjustable = canAdjustLive(status);
   const hint = hintFor(status, hasScript, paused, scriptPaused, holdMode, videoPaused, reachedEnd);
   const showMicNotice = micPermissionMissing && status === 'idle';
@@ -299,7 +304,13 @@ export function ControlBar({
             </View>
           </View>
 
-          <RecordButton status={status} onPress={onRecordPress} recordDisabled={recordDisabled} />
+          <RecordButton
+            status={status}
+            onPress={onRecordPress}
+            onDiscard={onDiscard}
+            onBinShownChange={setBinShown}
+            recordDisabled={recordDisabled}
+          />
 
           <View style={styles.captureSide} pointerEvents="box-none">
             {status === 'recording' && onRestartPress ? (
@@ -327,7 +338,7 @@ export function ControlBar({
           </View>
         </View>
 
-        <View style={styles.hintWrap} pointerEvents="none">
+        <View style={[styles.hintWrap, binShown && styles.hintHidden]} pointerEvents="none">
           <Text style={styles.hintText} testID="control-hint">
             {hint}
           </Text>
@@ -539,6 +550,9 @@ const styles = StyleSheet.create({
     minHeight: 36,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  hintHidden: {
+    opacity: 0,
   },
   hintText: {
     textShadowColor: colors.textHalo,

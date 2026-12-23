@@ -193,6 +193,60 @@ describe('useVideoRecording', () => {
     expect(hook.createRecorder).toHaveBeenCalledTimes(1);
   });
 
+  describe('discard', () => {
+    it('throws the take away without saving it or starting another', async () => {
+      const hook = await setup();
+      await startRecording(hook);
+      await act(async () => {
+        hook.result.current.discard();
+      });
+      expect(hook.result.current.status).toBe('idle');
+      expect(hook.recorder.stopRecording).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        hook.recorder.finish('/cache/unwanted.mp4');
+      });
+      expect(discardMock).toHaveBeenCalledWith('/cache/unwanted.mp4');
+      await advance(10000);
+      expect(hook.result.current.status).toBe('idle');
+      expect(saveMock).not.toHaveBeenCalled();
+      expect(hook.onSaved).not.toHaveBeenCalled();
+      expect(hook.onError).not.toHaveBeenCalled();
+      expect(hook.createRecorder).toHaveBeenCalledTimes(1);
+    });
+
+    it('makes the next take wait for the deleted one, then records and saves it', async () => {
+      const hook = await setup();
+      const second = createFakeRecorder();
+      hook.createRecorder.mockResolvedValueOnce(hook.recorder).mockResolvedValueOnce(second);
+      await startRecording(hook);
+      await act(async () => {
+        hook.result.current.discard();
+      });
+      await act(async () => {
+        hook.result.current.start();
+      });
+      for (let second_ = 0; second_ < 3; second_ += 1) await advance(1000);
+      expect(hook.result.current.status).toBe('starting');
+      expect(hook.createRecorder).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        hook.recorder.finish('/cache/unwanted.mp4');
+      });
+      expect(hook.result.current.status).toBe('recording');
+      saveMock.mockResolvedValueOnce({ fileName: 'good.mp4', addedToAlbum: true });
+      await act(async () => {
+        hook.result.current.stop();
+      });
+      await act(async () => {
+        second.finish('/cache/good.mp4');
+      });
+      expect(saveMock).toHaveBeenCalledTimes(1);
+      expect(saveMock).toHaveBeenCalledWith('/cache/good.mp4');
+      expect(discardMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('restart', () => {
     it('throws the take away, counts down again and records a fresh take', async () => {
       const hook = await setup();

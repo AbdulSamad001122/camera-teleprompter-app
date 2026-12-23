@@ -16,6 +16,8 @@ export interface CountdownOverlayProps {
   status: RecordingStatus;
   countdown: number | null;
   onCancel: () => void;
+  /** Shown under the number instead of "Tap anywhere to cancel". */
+  hint?: string;
 }
 
 /** Big animated digit that pops in each second of the countdown. */
@@ -61,7 +63,12 @@ function CountdownNumber({ value }: { value: number }) {
  * Full-screen dim layer shown during the 3-2-1 pre-roll and while the native
  * recorder is starting. Tapping anywhere during the countdown cancels it.
  */
-export function CountdownOverlay({ status, countdown, onCancel }: CountdownOverlayProps) {
+export function CountdownOverlay({
+  status,
+  countdown,
+  onCancel,
+  hint = 'Tap anywhere to cancel',
+}: CountdownOverlayProps) {
   if (status !== 'countdown' && status !== 'starting') return null;
 
   const isCountdown = status === 'countdown';
@@ -84,7 +91,7 @@ export function CountdownOverlay({ status, countdown, onCancel }: CountdownOverl
           <ActivityIndicator size="large" color={colors.text} style={styles.spinner} />
         )}
         <Text style={styles.hint}>
-          {isCountdown ? 'Tap anywhere to cancel' : 'Starting the recorder…'}
+          {isCountdown ? hint : 'Starting the recorder…'}
         </Text>
       </View>
     </Pressable>
@@ -128,5 +135,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     letterSpacing: 0.3,
+    textAlign: 'center',
   },
 });

@@ -246,7 +246,7 @@ export function TeleprompterScreen() {
     [showToast],
   );
 
-  const { status, countdown, startedAt, start, stop, restart, cancel, setVideoPaused, videoPaused } =
+  const { status, countdown, startedAt, start, stop, restart, discard, cancel, setVideoPaused, videoPaused } =
     useVideoRecording(videoOutput, {
       onSaved: handleSaved,
       onError: handleRecordingError,
@@ -447,6 +447,14 @@ export function TeleprompterScreen() {
     },
     [updateSettings, saveSettingsNow],
   );
+  const handleFlipSavedVideoChange = useCallback(
+    (flipSavedVideo: boolean) => {
+      updateSettings({ flipSavedVideo });
+      void saveSettingsNow();
+      hapticSelection();
+    },
+    [updateSettings, saveSettingsNow],
+  );
   const handleLevelLineChange = useCallback(
     (showLevelLine: boolean) => {
       updateSettings({ showLevelLine });
@@ -524,11 +532,21 @@ export function TeleprompterScreen() {
     showToast('Take discarded — starting again', 'info');
   }, [status, restart, showToast]);
 
+  // Throws the take away (never saved) and leaves it at that.
+  const handleDiscard = useCallback(() => {
+    if (status !== 'recording') return;
+    setIsHolding(false);
+    setScriptPaused(false);
+    discard();
+    showToast('Recording deleted — not saved', 'info');
+  }, [status, discard, showToast]);
+
   // ------------------------------------------------------------------ Bluetooth remote
   // A shutter remote (or the volume buttons): press = record / stop (cancels
   // a countdown); hold = stop / resume the script, or practice when idle; keep
-  // holding = throw the take away and start again. A short message confirms
-  // each action, since the phone may be out of reach.
+  // holding = throw the take away and start again; and longer still = throw it
+  // away and stop there. A short message confirms each action, since the phone
+  // may be out of reach.
   const remoteStopAtRef = useRef(Number.NEGATIVE_INFINITY);
   const handleRemotePress = useCallback(() => {
     if (status === 'recording') {
@@ -661,13 +679,33 @@ export function TeleprompterScreen() {
   // Only a hold that began in this take may throw it away, never one that
   // was already down when the recording started.
   const holdInTakeRef = useRef(false);
+  // The remote's long hold restarted the take: the countdown says how to stop
+  // there instead of recording again.
+  const [remoteRestarted, setRemoteRestarted] = useState(false);
+  if (remoteRestarted && (status === 'idle' || status === 'recording')) setRemoteRestarted(false);
+  const restartedByHoldRef = useRef(false);
   const onRemoteLongHold = useCallback(() => {
-    if (!holdInTakeRef.current) return;
+    if (!holdInTakeRef.current || status !== 'recording') return;
     holdInTakeRef.current = false;
+    restartedByHoldRef.current = true;
     handleRestartPress();
-  }, [handleRestartPress]);
+    setRemoteRestarted(true);
+  }, [status, handleRestartPress]);
+  // Still held: the take is already thrown away, so only the new one has to be
+  // called off, normally while it is still counting down.
+  const onRemoteDeleteHold = useCallback(() => {
+    if (!restartedByHoldRef.current) return;
+    restartedByHoldRef.current = false;
+    if (status === 'countdown' || status === 'starting') {
+      cancel();
+      showToast('Recording deleted — not saved', 'info');
+    } else {
+      handleDiscard();
+    }
+  }, [status, cancel, showToast, handleDiscard]);
   const onRemoteHold = useCallback(() => {
     holdInTakeRef.current = status === 'recording';
+    restartedByHoldRef.current = false;
     if (cameraSleeping) return wakeCamera();
     noteActivity();
     handleRemoteHold();
@@ -685,6 +723,7 @@ export function TeleprompterScreen() {
     onPress: onRemotePress,
     onHold: onRemoteHold,
     onLongHold: onRemoteLongHold,
+    onDeleteHold: onRemoteDeleteHold,
   });
   const handleRemoteControlChange = useCallback(
     (remoteControl: boolean) => {
@@ -764,6 +803,7 @@ export function TeleprompterScreen() {
         brightness={settings.brightness}
         zoom={settings.zoom}
         lowNoise={preset.id !== '4k30'}
+        flipSavedVideo={settings.flipSavedVideo}
         onError={handleCameraError}
       />
 
@@ -842,6 +882,7 @@ export function TeleprompterScreen() {
           recordDisabled={!appIsActive}
           onRecordPress={handleRecordPress}
           onRestartPress={handleRestartPress}
+          onDiscard={handleDiscard}
           onOpenSettings={openSettingsSheet}
           micPermissionMissing={micMissing}
           onEnableMic={openSettings}
@@ -861,7 +902,16 @@ export function TeleprompterScreen() {
         }
       />
 
-      <CountdownOverlay status={status} countdown={countdown} onCancel={cancel} />
+      <CountdownOverlay
+        status={status}
+        countdown={countdown}
+        onCancel={cancel}
+        hint={
+          remoteRestarted
+            ? 'Keep holding to only delete, or press once to cancel'
+            : undefined
+        }
+      />
 
       <ScriptEditorModal
         visible={scriptOpen}
@@ -895,6 +945,8 @@ export function TeleprompterScreen() {
         onCenterGuideChange={handleCenterGuideChange}
         showLevelLine={settings.showLevelLine}
         onLevelLineChange={handleLevelLineChange}
+        flipSavedVideo={settings.flipSavedVideo}
+        onFlipSavedVideoChange={handleFlipSavedVideoChange}
         remoteControl={settings.remoteControl}
         onRemoteControlChange={remoteKeysSupported ? handleRemoteControlChange : undefined}
         brightness={settings.brightness}

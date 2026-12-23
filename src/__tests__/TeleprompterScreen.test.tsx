@@ -117,17 +117,19 @@ jest.mock('react-native-vision-camera', () => {
   const ReactLib = require('react');
   const { View: RNView } = require('react-native');
 
-  // A class so a `ref` to it exposes `focusTo`, like the real CameraRef.
-  class MockCamera extends ReactLib.Component<Record<string, unknown>> {
-    static displayName = 'MockCamera';
-    controller = { setExposureBias: mockSetExposureBias, setZoom: mockSetZoom };
-    focusTo(...args: unknown[]) {
-      return mockFocusTo(...args);
-    }
-    render() {
-      mockCameraProps = this.props;
-      return ReactLib.createElement(RNView, { testID: 'camera-view' });
-    }
+  // Its `ref` works like the real CameraRef: a new session, here for another
+  // mirrorMode, brings a new controller.
+  function MockCamera({ ref, ...props }: Record<string, unknown>) {
+    ReactLib.useImperativeHandle(
+      ref,
+      () => ({
+        controller: { setExposureBias: mockSetExposureBias, setZoom: mockSetZoom },
+        focusTo: (...args: unknown[]) => mockFocusTo(...args),
+      }),
+      [props.mirrorMode],
+    );
+    mockCameraProps = props;
+    return ReactLib.createElement(RNView, { testID: 'camera-view' });
   }
 
   return {
@@ -421,24 +423,64 @@ describe('permissions', () => {
 // ---------------------------------------------------------------------------
 
 describe('camera, mirroring and quality', () => {
-  it('never mirrors the saved video, even if an older version had that switched on', async () => {
-    await seedSettings({ mirrorVideo: true });
+  it('saves the video as the preview shows it, unless "Flip saved video" is on', async () => {
+    // The switch from older versions no longer counts.
+    await seedSettings({ mirrorVideo: false, zoom: 1.6, brightness: 0.5 });
     await renderMainScreen();
-    expect(mockCameraProps!.mirrorMode).toBe('off');
+    await act(async () => {
+      (mockCameraProps!.onStarted as () => void)();
+    });
+    const { mirrorMode, ...before } = mockCameraProps!;
+    expect(mirrorMode).toBe('auto');
 
     await fireEvent.press(screen.getByTestId('settings-button'));
-    expect(screen.queryByTestId('mirror-video-switch')).toBeNull();
-    expect(screen.queryByText('Mirror saved video')).toBeNull();
+    expect(screen.getByTestId('flip-saved-video-switch').props.value).toBe(false);
+    mockSetZoom.mockClear();
+    mockSetExposureBias.mockClear();
+    await fireEvent(screen.getByTestId('flip-saved-video-switch'), 'valueChange', true);
+    await act(async () => {});
+    expect(screen.getByTestId('flip-saved-video-switch').props.value).toBe(true);
+    // Only the recording changes; everything the preview uses stays as it was.
+    const { mirrorMode: flipped, ...after } = mockCameraProps!;
+    expect(flipped).toBe('off');
+    expect(after).toEqual(before);
+    expect(after.previewMirrorMode).toBe('auto');
+    // The new camera session keeps the zoom and brightness.
+    expect(mockSetZoom).toHaveBeenLastCalledWith(1.6);
+    expect(mockSetExposureBias).toHaveBeenLastCalledWith(0.5);
+    const stored = () =>
+      JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string);
+    expect(stored().flipSavedVideo).toBe(true);
+
+    await fireEvent(screen.getByTestId('flip-saved-video-switch'), 'valueChange', false);
+    await act(async () => {});
+    expect(mockCameraProps!.mirrorMode).toBe('auto');
+    expect(mockCameraProps!.previewMirrorMode).toBe('auto');
+    expect(stored().flipSavedVideo).toBe(false);
   });
 
-  it('shows the front camera like a mirror but saves it unmirrored', async () => {
+  it('keeps the same camera setup from the preview through a whole recording', async () => {
+    await seedSettings({ flipSavedVideo: true });
+    await renderMainScreen();
+    const mirroring = () => [mockCameraProps!.previewMirrorMode, mockCameraProps!.mirrorMode];
+    expect(mirroring()).toEqual(['auto', 'off']);
+    await pressRecordAndWaitForCountdownEnd();
+    expect(mirroring()).toEqual(['auto', 'off']);
+    // Settings are locked, so nothing can change mid-recording.
+    expect(screen.getByTestId('settings-button')).toBeDisabled();
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => recorder.finish());
+    expect(mirroring()).toEqual(['auto', 'off']);
+  });
+
+  it('shows the front camera like a mirror and saves it the same way', async () => {
     await renderMainScreen();
 
     const props = mockCameraProps!;
     expect((props.device as DeviceLike).id).toBe('front-camera');
     expect(props.isActive).toBe(true);
     expect(props.previewMirrorMode).toBe('auto');
-    expect(props.mirrorMode).toBe('off');
+    expect(props.mirrorMode).toBe('auto');
     // The platform mirrors the preview; a style flip on top would undo it.
     expect(cameraStyle().transform).toBeUndefined();
     expect(props.constraints).toEqual([{ binned: true }]);
@@ -480,7 +522,7 @@ describe('camera, mirroring and quality', () => {
     expect(cameraStyle().transform).toBeUndefined();
     // 'auto' only mirrors front cameras.
     expect(mockCameraProps!.previewMirrorMode).toBe('auto');
-    expect(mockCameraProps!.mirrorMode).toBe('off');
+    expect(mockCameraProps!.mirrorMode).toBe('auto');
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
     await fireEvent.press(screen.getByTestId('settings-button'));
@@ -1438,6 +1480,134 @@ describe('adjusting a take while recording', () => {
     await advance(500);
     expect(offsetNow()).toBeLessThan(0);
     expect(mockSaveToGallery).not.toHaveBeenCalled();
+  });
+
+  describe('dragging the record button onto the bin', () => {
+    type Responder = (event: unknown) => unknown;
+    const touch = (pageY: number, others: { identifier: number; pageY: number }[] = []) => ({
+      nativeEvent: {
+        identifier: 7,
+        pageY,
+        touches: [...others, { identifier: 7, pageY }],
+      },
+    });
+    const send = async (handler: string, event: unknown = touch(700)): Promise<unknown> => {
+      let result: unknown;
+      await act(async () => {
+        const target = screen.getByTestId('record-button-drag');
+        result = (target.props[handler] as Responder)(event);
+      });
+      return result;
+    };
+    /** Finger down at 700 and dragged to `pageY`, the way React Native does it. */
+    const dragTo = async (pageY: number) => {
+      expect(await send('onStartShouldSetResponderCapture')).toBe(false);
+      expect(await send('onMoveShouldSetResponderCapture', touch(732))).toBe(true);
+      await send('onResponderGrant', touch(732));
+      await send('onResponderMove', touch(pageY));
+    };
+
+    it('deletes the take: nothing saved, no new take', async () => {
+      await renderMeasuredScript();
+      await pressRecordAndWaitForCountdownEnd();
+      await advance(1000);
+      expect(screen.queryByTestId('record-delete-bin')).toBeNull();
+
+      await dragTo(730);
+      expect(screen.getByTestId('record-delete-bin')).toBeOnTheScreen();
+      expect(screen.getByTestId('record-delete-label')).toHaveTextContent('Drag down to delete');
+      await send('onResponderMove', touch(770));
+      expect(screen.getByTestId('record-delete-label')).toHaveTextContent('Release to delete');
+      expect(recorder.stopRecording).not.toHaveBeenCalled();
+      await send('onResponderRelease', touch(770));
+
+      expect(recorder.stopRecording).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('toast')).toHaveTextContent('Recording deleted — not saved');
+      expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
+      expect(offsetNow()).toBeCloseTo(0, 5);
+      await act(async () => recorder.finish('/cache/unwanted.mp4'));
+      await advance(6000);
+      expect(mockDiscardRecording).toHaveBeenCalledWith('/cache/unwanted.mp4');
+      expect(mockSaveToGallery).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+      expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId('record-delete-bin')).toBeNull();
+    });
+
+    it('keeps recording when let go before the bin, dragged back or interrupted', async () => {
+      await renderMeasuredScript();
+      await pressRecordAndWaitForCountdownEnd();
+      await dragTo(740);
+      await send('onResponderRelease');
+      await dragTo(775);
+      await send('onResponderMove', touch(720));
+      expect(screen.getByTestId('record-delete-label')).toHaveTextContent('Drag down to delete');
+      await send('onResponderRelease');
+      await dragTo(775);
+      await send('onResponderTerminate');
+      // A second finger further down is not the one dragging.
+      await dragTo(730);
+      await send('onResponderMove', touch(730, [{ identifier: 8, pageY: 800 }]));
+      await send('onResponderRelease');
+      await advance(1000);
+      expect(recorder.stopRecording).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('record-delete-bin')).toBeNull();
+      expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+
+      // And a tap still stops and saves.
+      await fireEvent.press(screen.getByTestId('record-button'));
+      await act(async () => recorder.finish());
+      expect(mockSaveToGallery).toHaveBeenCalledTimes(1);
+      expect(mockDiscardRecording).not.toHaveBeenCalled();
+    });
+
+    it('leaves a quick tap that slides a little to the stop button', async () => {
+      await renderMeasuredScript();
+      await pressRecordAndWaitForCountdownEnd();
+      await send('onStartShouldSetResponderCapture');
+      await fireEvent(screen.getByTestId('record-button'), 'pressIn');
+      expect(await send('onMoveShouldSetResponderCapture', touch(725))).toBe(false);
+      // Held until the bin shows, the same small move starts the drag.
+      await advance(300);
+      expect(await send('onMoveShouldSetResponderCapture', touch(705))).toBe(false);
+      expect(await send('onMoveShouldSetResponderCapture', touch(725))).toBe(true);
+    });
+
+    it('shows the bin on a hold, and does nothing while not recording', async () => {
+      await renderMeasuredScript();
+      await send('onStartShouldSetResponderCapture');
+      expect(await send('onMoveShouldSetResponderCapture', touch(780))).toBe(false);
+      await pressRecordAndWaitForCountdownEnd();
+      await fireEvent(screen.getByTestId('record-button'), 'pressIn');
+      await advance(300);
+      expect(screen.getByTestId('record-delete-bin')).toBeOnTheScreen();
+      await fireEvent(screen.getByTestId('record-button'), 'pressOut');
+      await advance(1000);
+      expect(screen.queryByTestId('record-delete-bin')).toBeNull();
+      expect(recorder.stopRecording).not.toHaveBeenCalled();
+    });
+
+    it('does not delete a take that ended while the finger was on the bin', async () => {
+      await renderMeasuredScript();
+      await pressRecordAndWaitForCountdownEnd();
+      await dragTo(775);
+      await fireEvent.press(screen.getByTestId('record-button'));
+      await act(async () => recorder.finish());
+      await send('onResponderRelease', touch(775));
+      expect(mockSaveToGallery).toHaveBeenCalledTimes(1);
+      expect(mockDiscardRecording).not.toHaveBeenCalled();
+    });
+
+    it('can be done from a screen reader', async () => {
+      await renderMeasuredScript();
+      await pressRecordAndWaitForCountdownEnd();
+      await fireEvent(screen.getByTestId('record-button'), 'accessibilityAction', {
+        nativeEvent: { actionName: 'delete' },
+      });
+      await act(async () => recorder.finish('/cache/unwanted.mp4'));
+      expect(mockDiscardRecording).toHaveBeenCalledWith('/cache/unwanted.mp4');
+      expect(mockSaveToGallery).not.toHaveBeenCalled();
+    });
   });
 
   it('practices the script without recording: play, pause, hold and resume', async () => {
@@ -2736,6 +2906,46 @@ describe('bluetooth remote', () => {
     await advance(1000);
     expect(next.startRecording).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Stop recording');
+  });
+
+  it('holding on to 4 seconds deletes the take without recording a new one', async () => {
+    await renderWithScript();
+    await pressRecordAndWaitForCountdownEnd();
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    await advance(700);
+    await advance(1300);
+    expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    expect(screen.getByText(/Keep holding to only delete/)).toBeOnTheScreen();
+    await advance(1000);
+    await advance(1000);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+    expect(screen.getByTestId('toast')).toHaveTextContent('Recording deleted — not saved');
+    await act(async () => {
+      mockRemoteListener?.({ action: 'up', keyCode: VOLUME_UP, repeatCount: 0 });
+      recorder.finish('/cache/unwanted.mp4');
+    });
+    await advance(5000);
+    expect(mockDiscardRecording).toHaveBeenCalledWith('/cache/unwanted.mp4');
+    expect(mockSaveToGallery).not.toHaveBeenCalled();
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+
+    // The next press records as usual, with the normal countdown text.
+    await remoteClick();
+    expect(screen.getByText('Tap anywhere to cancel')).toBeOnTheScreen();
+  });
+
+  it('a 4 second hold that began before the take never deletes it', async () => {
+    await renderMainScreen(); // no script: a hold counts as a press
+    await waitFor(() => expect(screen.getByTestId('record-button')).toBeEnabled());
+    await act(async () => {
+      mockRemoteListener?.({ action: 'down', keyCode: VOLUME_UP, repeatCount: 0 });
+    });
+    for (let step = 0; step < 10; step += 1) await advance(500);
+    expect(recorder.startRecording).toHaveBeenCalledTimes(1);
+    expect(recorder.stopRecording).not.toHaveBeenCalled();
   });
 
   it('a shorter hold never restarts, and quick clicks only stop and save the take', async () => {

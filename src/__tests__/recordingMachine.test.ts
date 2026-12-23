@@ -176,6 +176,15 @@ describe('restart', () => {
   });
 });
 
+describe('discard', () => {
+  it('goes from recording straight to idle, and is ignored anywhere else', () => {
+    const recording = { status: 'recording' as const, countdown: null, startedAt: 1000 };
+    expect(recordingReducer(recording, { type: 'DISCARD' })).toEqual(initialRecordingState);
+    const stopping = { status: 'stopping' as const, countdown: null, startedAt: 1000 };
+    expect(recordingReducer(stopping, { type: 'DISCARD' })).toBe(stopping);
+  });
+});
+
 describe('status helpers', () => {
   it('locks the controls in every non-idle state', () => {
     expect(isRecordingLocked('idle')).toBe(false);
