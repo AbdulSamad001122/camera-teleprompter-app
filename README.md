@@ -72,6 +72,8 @@ npx eas-cli build --profile preview --platform android       # standalone APK
 
 The development build installs as **Teleprompter Dev** (orange icon, `com.telepromptercam.app.dev`), so it can stay on the phone next to the final app. The two keep separate scripts and settings. The switch is `APP_VARIANT` in `eas.json`, read by `app.config.js`.
 
+GitHub builds the same preview app for free: the **Build Teleprompter Dev** workflow runs when something native changes (artifact `teleprompter-dev-apk`). It is signed with the debug key, so uninstall an EAS-built Teleprompter Dev before installing it, and the other way round.
+
 ### Option C — Android Studio / local SDK
 
 Requires JDK 17 and the Android SDK (`ANDROID_HOME`) with a device or emulator connected:
