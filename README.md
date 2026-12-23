@@ -17,7 +17,7 @@ A React Native (Expo) camera teleprompter for Android (iOS project files are con
   - 1080p · 30 fps · ~12 Mbps (default, always offered)
   - 1080p · 60 fps · ~20 Mbps (offered only when the active camera reports support)
   - 4K · 30 fps · ~40 Mbps (offered only when the active camera reports support)
-- The preview always shows the true, unmirrored view. Saved videos are unmirrored too, unless "Mirror saved video" (front camera) is switched on in Settings.
+- The front camera preview is a mirror, like a phone's own selfie camera. Saved videos are never mirrored, so text in them reads correctly. The back camera is never mirrored.
 - Screen stays awake while the app is open.
 - Camera and microphone permission flows, gallery save errors, camera errors and end-of-script are surfaced with toasts/badges.
 
@@ -87,7 +87,7 @@ For a local release APK without EAS or GitHub: `npx expo prebuild --platform and
 | Control | Action |
 | --- | --- |
 | Quality pill (top bar, e.g. `1080p`) | Opens quality presets supported by the active camera. Locked while recording. |
-| Flip camera button | Switches front/back. Locked while recording. If the saved quality is not supported by the new camera, the default 1080p/30 is used until it is available again. |
+| Flip camera button | Switches front/back. Also works while recording, if the other camera supports the chosen quality. If the saved quality is not supported by the new camera, the default 1080p/30 is used until it is available again. |
 | Script button | Opens the editor. Word count is shown; save keeps the script on the overlay, clear empties it. |
 | `Aa` button | Opens the font size sheet (22–60 pt). |
 | Speed slider (WPM) | Sets reading pace from 60 to 240 WPM in 5 WPM steps. |
@@ -126,12 +126,12 @@ What the automated tests cover:
 ## Manual device test checklist
 
 1. **Permissions:** first launch asks for camera; denying shows the permission screen (and `Open Settings` when it cannot ask again). Mic prompt appears after camera access.
-2. **Preview:** front camera opens by default; neither camera's preview is mirrored.
+2. **Preview:** front camera opens by default; its preview is mirrored (your right hand is on the right). The back camera's is not.
 3. **Script:** paste a long script, save it, close and reopen the app — script, speed, font size, overlay position and quality are restored. Clear works and shows the empty state.
 4. **Overlay:** drag the handle near the lens while idle; position persists after restart; handle does nothing while recording. Font size changes text size while WPM reading time stays the same.
 5. **Hold to pause:** press and hold anywhere on the preview or script — scrolling freezes, the Paused badge appears, and the timer keeps counting. Release resumes from the same point. Touching buttons, the slider or the handle must not pause scrolling.
 6. **Countdown and scrolling:** Record shows a visible 3, 2, 1 with controls locked; tapping cancels with no recording created. After the countdown, recording starts (`REC` timer plus pulsing stop ring) and the script scrolls upwards from the top. If the text still does not move, long-press the top-left camera icon during the take and send a screenshot of the diagnostics panel.
-7. **Saved video:** stop recording — the script resets to the top, a success toast appears, and the video appears in the gallery album **TeleprompterCam**. Confirm the video has **no script, countdown, badges, toasts or UI**, has audio, and the front-camera recording is **not mirrored** (mirrored when "Mirror saved video" is on).
+7. **Saved video:** stop recording — the script resets to the top, a success toast appears, and the video appears in the gallery album **TeleprompterCam**. Confirm the video has **no script, countdown, badges, toasts or UI**, has audio, and the front-camera recording is **not mirrored** (text on a t-shirt or book reads correctly).
 8. **End of script:** with a short script, the scroll stops at the end, the “End of script” badge and toast appear, and recording continues until Stop.
 9. **Quality:** 1080p30 is always present; 1080p60/4K appear only when the active camera reports them. Select available presets and confirm the saved resolution/frame rate and bitrate look as expected. Flip cameras after selecting 4K on a front camera that cannot do 4K.
 10. **Failure paths:** deny microphone (records silent video + notice opens settings); deny gallery permission (error toast, no crash, app returns to idle); background/foreground the app mid-session and confirm the preview recovers.
@@ -180,7 +180,7 @@ src/
 ### Design notes
 
 - **Clean output:** the script overlay and UI are ordinary React Native views layered above the camera preview. The recorder writes camera frames directly to the output file, so none of the overlay can end up in the video.
-- **Mirroring:** `mirrorMode` is `off` unless "Mirror saved video" is on for the front camera. The preview view is flipped back with `scaleX: -1` whenever it would show mirrored (that switch on, or Android 12 and older).
+- **Mirroring:** the recording uses `mirrorMode="off"`; the preview uses `previewMirrorMode="auto"`, the platform default that mirrors front cameras only. VisionCamera has one `mirrorMode` for both, so `previewMirrorMode` is added by `patches/`, which `npm install` applies (`postinstall`). Never flip the preview with a `scaleX: -1` style: it would be on top of the platform's own mirroring.
 - **Scroll engine:** `useTeleprompterScroll` recomputes the offset every 32 ms from the wall-clock time scrolled in the current take (`offsetAfter(elapsedMs, pxPerSec, maxOffset)`) and applies it as a plain React Native `translateY` transform on the script content. No animation library, UI runtime or worklet bridge sits in the scroll path; only `ScriptOverlay` re-renders on each tick. Deriving the offset from elapsed time rather than accumulating per tick means a late or dropped tick can never stall or drift the scroll; holding the screen pauses the elapsed time so release resumes from the same point. WPM + word count set the total scroll duration; pixel speed is `scrollableHeight / duration`. If the native text layout event has not reported a height, an estimate from the script length and width keeps the scroll range available. Long-press the top-left brand mark to open a live diagnostics panel (status, holding, viewport/text heights, offset).
 - **Recording start:** the take is marked live as soon as the VisionCamera recorder start request is issued (errors from the start promise still reset to idle), so the UI and scroll can never stay stuck in `starting` if that promise resolves late on a device.
 - **Script layout:** the scrolling text is absolutely positioned inside the clipped viewport, so it is measured at its full height rather than being clamped by the parent (which previously reported a text height that fit the viewport, giving a zero scroll range and clipping the last line). If a clamped measurement is still detected, the estimated height takes over, and long unbroken tokens (URLs, hashes) count as roughly five characters per word for pacing so they scroll gently instead of jumping.

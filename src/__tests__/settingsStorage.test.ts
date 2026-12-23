@@ -27,7 +27,6 @@ describe('sanitizeSettings', () => {
       textColor: '#FFE066',
       showCenterGuide: false,
       showLevelLine: false,
-      mirrorVideo: true,
       checkpoint: 3,
       remoteControl: false,
       brightness: 1.5,
@@ -64,12 +63,12 @@ describe('sanitizeSettings', () => {
     expect(DEFAULT_SETTINGS.showCenterGuide).toBe(true);
     expect(sanitizeSettings({ showCenterGuide: 'no' }).showCenterGuide).toBe(true);
     expect(DEFAULT_SETTINGS.showLevelLine).toBe(true);
-    expect(DEFAULT_SETTINGS.mirrorVideo).toBe(false);
     expect(DEFAULT_SETTINGS.checkpoint).toBeNull();
     expect(sanitizeSettings({ script: 'One two', checkpoint: 4 }).checkpoint).toBe(4);
     expect(sanitizeSettings({ script: 'One', checkpoint: 4 }).checkpoint).toBeNull();
     expect(sanitizeSettings({ checkpoint: 4 }).checkpoint).toBeNull();
-    expect(sanitizeSettings({ mirrorVideo: 'yes' }).mirrorVideo).toBe(false);
+    // A switch from older versions: dropped, so it can never flip a video.
+    expect(sanitizeSettings({ mirrorVideo: true })).not.toHaveProperty('mirrorVideo');
     expect(sanitizeSettings({ showLevelLine: 'no' }).showLevelLine).toBe(true);
     expect(sanitizeSettings({ lastRecordingId: 5 }).lastRecordingId).toBeNull();
     expect(sanitizeSettings({ lastRecordingId: '' }).lastRecordingId).toBeNull();

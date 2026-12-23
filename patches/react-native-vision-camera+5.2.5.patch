@@ -73,7 +73,7 @@ index d2d5e0b..6bc8da3 100644
  
    /**
 diff --git a/node_modules/react-native-vision-camera/android/src/main/java/com/margelo/nitro/camera/session/ConstraintResolver.kt b/node_modules/react-native-vision-camera/android/src/main/java/com/margelo/nitro/camera/session/ConstraintResolver.kt
-index 2431cd8..4759b20 100644
+index 2431cd8..e4843be 100644
 --- a/node_modules/react-native-vision-camera/android/src/main/java/com/margelo/nitro/camera/session/ConstraintResolver.kt
 +++ b/node_modules/react-native-vision-camera/android/src/main/java/com/margelo/nitro/camera/session/ConstraintResolver.kt
 @@ -1,5 +1,7 @@
@@ -92,13 +92,15 @@ index 2431cd8..4759b20 100644
  import com.margelo.nitro.camera.extensions.converters.toDynamicRange
  import com.margelo.nitro.camera.public.NativeCameraOutput
  import kotlin.math.abs
-@@ -55,10 +58,14 @@ object ConstraintResolver {
+@@ -55,10 +58,16 @@ object ConstraintResolver {
          .filter { it.isSupportedIndividually(cameraInfo) }
          .toMutableList()
  
 +    // [Teleprompter patch] Use the camera's high-quality noise reduction for
 +    // video + preview when the device supports it (default is usually FAST).
-+    val highQualityNoiseReduction = cameraInfo.supportsHighQualityNoiseReduction()
++    // Not with a requested frame rate (60 fps): it may slow the camera down.
++    val highQualityNoiseReduction =
++      fpsConstraint == null && cameraInfo.supportsHighQualityNoiseReduction()
 +
      // Pass 1: Resolve features (stab, HDR, etc.) via isSessionConfigSupported.
      // SessionConfig is built WITHOUT FPS — FPS ranges depend on the resolved features.
@@ -108,7 +110,7 @@ index 2431cd8..4759b20 100644
        val preparedUseCases =
          outputConfigurations.map { outputConfiguration ->
            val output =
-@@ -73,7 +80,12 @@ object ConstraintResolver {
+@@ -73,7 +82,12 @@ object ConstraintResolver {
  
        if (cameraInfo.isSessionConfigSupported(sessionConfig) || activeConstraints.isEmpty()) {
          // Pass 2: Resolve FPS against the validated use-case combination.
@@ -122,7 +124,7 @@ index 2431cd8..4759b20 100644
          val finalConfig = config.copy(fpsRange = resolvedFPSRange)
          val finalSessionConfig =
            if (resolvedFPSRange != null) {
-@@ -101,6 +113,37 @@ object ConstraintResolver {
+@@ -101,6 +115,37 @@ object ConstraintResolver {
      }
    }
  
@@ -160,3 +162,130 @@ index 2431cd8..4759b20 100644
    /**
     * Resolves the FPS constraint against the actually-supported ranges for this
     * use-case combination. Uses [CameraInfo.getSupportedFrameRateRanges] which
+diff --git a/node_modules/react-native-vision-camera/lib/hooks/useCamera.d.ts b/node_modules/react-native-vision-camera/lib/hooks/useCamera.d.ts
+index 8a70d79..5c5f7a2 100644
+--- a/node_modules/react-native-vision-camera/lib/hooks/useCamera.d.ts
++++ b/node_modules/react-native-vision-camera/lib/hooks/useCamera.d.ts
+@@ -78,6 +78,17 @@ export interface CameraProps extends CameraSessionConfiguration, CameraControlle
+      * @default 'auto'
+      */
+     mirrorMode?: MirrorMode;
++    /**
++     * [Teleprompter patch] The live preview output, when it needs its own
++     * {@linkcode previewMirrorMode}. `<Camera />` sets this itself.
++     */
++    previewOutput?: CameraOutput;
++    /**
++     * [Teleprompter patch] Mirroring of the live preview only, separate from
++     * the {@linkcode mirrorMode} of every other output (e.g. the recording).
++     * Follows {@linkcode mirrorMode} when unset.
++     */
++    previewMirrorMode?: MirrorMode;
+     /**
+      * Sets the {@linkcode CameraController.zoom | zoom} value declaratively.
+      *
+diff --git a/node_modules/react-native-vision-camera/src/hooks/internal/useCameraController.ts b/node_modules/react-native-vision-camera/src/hooks/internal/useCameraController.ts
+index c9f898c..273c4ea 100644
+--- a/node_modules/react-native-vision-camera/src/hooks/internal/useCameraController.ts
++++ b/node_modules/react-native-vision-camera/src/hooks/internal/useCameraController.ts
+@@ -14,6 +14,17 @@ import { useStableCallback } from './useStableCallback'
+ 
+ interface Config extends CameraSessionConfiguration {
+   mirrorMode?: MirrorMode
++  /**
++   * [Teleprompter patch] The live preview output, when it needs its own
++   * {@linkcode previewMirrorMode}. `<Camera />` sets this itself.
++   */
++  previewOutput?: CameraOutput
++  /**
++   * [Teleprompter patch] Mirroring of the live preview only, separate from
++   * the {@linkcode mirrorMode} of every other output (e.g. the recording).
++   * Follows {@linkcode mirrorMode} when unset.
++   */
++  previewMirrorMode?: MirrorMode
+   constraints?: Constraint[]
+   onSessionConfigSelected?: (config: CameraSessionConfig) => void
+ 
+@@ -36,6 +47,8 @@ export function useCameraController(
+   outputs: CameraOutput[],
+   {
+     mirrorMode = 'auto',
++    previewOutput,
++    previewMirrorMode,
+     constraints = [],
+     onSessionConfigSelected,
+     allowBackgroundAudioPlayback,
+@@ -96,7 +109,10 @@ export function useCameraController(
+                 input: device,
+                 outputs: stableOutputs.map((o) => ({
+                   output: o,
+-                  mirrorMode: mirrorMode,
++                  mirrorMode:
++                    o === previewOutput
++                      ? (previewMirrorMode ?? mirrorMode)
++                      : mirrorMode,
+                 })),
+                 constraints: stableConstraints,
+                 initialExposureBias: stableGetInitialExposureBias?.(),
+@@ -130,6 +146,8 @@ export function useCameraController(
+   }, [
+     device,
+     mirrorMode,
++    previewOutput,
++    previewMirrorMode,
+     session,
+     allowBackgroundAudioPlayback,
+     allowHapticsAndSystemSoundsPlayback,
+diff --git a/node_modules/react-native-vision-camera/src/hooks/useCamera.ts b/node_modules/react-native-vision-camera/src/hooks/useCamera.ts
+index c8ef6e4..3166421 100644
+--- a/node_modules/react-native-vision-camera/src/hooks/useCamera.ts
++++ b/node_modules/react-native-vision-camera/src/hooks/useCamera.ts
+@@ -107,6 +107,17 @@ export interface CameraProps
+    * @default 'auto'
+    */
+   mirrorMode?: MirrorMode
++  /**
++   * [Teleprompter patch] The live preview output, when it needs its own
++   * {@linkcode previewMirrorMode}. `<Camera />` sets this itself.
++   */
++  previewOutput?: CameraOutput
++  /**
++   * [Teleprompter patch] Mirroring of the live preview only, separate from
++   * the {@linkcode mirrorMode} of every other output (e.g. the recording).
++   * Follows {@linkcode mirrorMode} when unset.
++   */
++  previewMirrorMode?: MirrorMode
+ 
+   // Declarative props
+   /**
+@@ -254,6 +265,8 @@ export function useCamera({
+   constraints,
+   onSessionConfigSelected,
+   mirrorMode,
++  previewOutput,
++  previewMirrorMode,
+   onConfigured,
+   allowBackgroundAudioPlayback,
+   allowHapticsAndSystemSoundsPlayback,
+@@ -312,6 +325,8 @@ export function useCamera({
+   // 4. Configure the session with the input + outputs to create a `CameraController`
+   const controller = useCameraController(session, device, outputs, {
+     mirrorMode: mirrorMode,
++    previewOutput: previewOutput,
++    previewMirrorMode: previewMirrorMode,
+     onConfigured: onConfigured,
+     getInitialExposureBias: () => getAnimatableNumberInitialValue(exposure),
+     getInitialZoom: () => getAnimatableNumberInitialValue(zoom),
+diff --git a/node_modules/react-native-vision-camera/src/views/Camera.tsx b/node_modules/react-native-vision-camera/src/views/Camera.tsx
+index 2ad612d..6e8a289 100644
+--- a/node_modules/react-native-vision-camera/src/views/Camera.tsx
++++ b/node_modules/react-native-vision-camera/src/views/Camera.tsx
+@@ -127,6 +127,8 @@ function CameraImpl({
+   const controller = useCamera({
+     ...props,
+     outputs: [previewOutput, ...outputs],
++    // [Teleprompter patch] Lets `previewMirrorMode` apply to the preview only.
++    previewOutput: previewOutput,
+   })
+ 
+   // 4. Create `ref` for `PreviewView`

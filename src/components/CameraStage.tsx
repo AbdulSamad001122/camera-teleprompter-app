@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
-import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import {
   Camera,
   type CameraDevice,
@@ -16,10 +16,6 @@ export interface CameraStageProps {
   device: CameraDevice | undefined;
   videoOutput: CameraVideoOutput;
   fps: number;
-  /** The front camera is in use (see previewNeedsUnmirroring). */
-  isFront: boolean;
-  /** Save front-camera videos mirrored; the preview stays unmirrored. */
-  mirrorVideo?: boolean;
   /** False while the app is in the background, which releases the camera. */
   isActive: boolean;
   /** Brightness in exposure stops (EV); clamped to what the device supports. */
@@ -51,34 +47,21 @@ export function cameraConstraints(fps: number, lowNoise = true): Constraint[] {
 }
 
 /**
- * Whether the preview view has to be flipped back by hand to show the true
- * view. VisionCamera applies one `mirrorMode` to the video and the preview,
- * so mirroring the saved video mirrors the preview too. Android 12 and older
- * also ignore the preview's setting and always mirror the front camera on
- * screen; Android 13+ (API 33) and iOS obey it.
- */
-export function previewNeedsUnmirroring(
-  isFront: boolean,
-  mirrorVideo: boolean,
-  os: string = Platform.OS,
-  version: number = Number(Platform.Version),
-): boolean {
-  return isFront && (mirrorVideo || (os === 'android' && version < 33));
-}
-
-/**
  * Full-screen camera preview.
  *
- * The preview always shows the true view, as another person would see it
- * (raise your right hand and it appears on the left), and so does the saved
- * video, unless "Mirror saved video" is on for the front camera.
+ * Mirroring works like a phone's own selfie camera: the front preview is a
+ * mirror (your right hand is on the right), while the saved video shows you
+ * as other people see you, so text reads correctly. The back camera is never
+ * mirrored.
+ *
+ * Never flip this view with a `scaleX: -1` style: the platform already
+ * mirrors the front preview itself, and Android draws it on a SurfaceView,
+ * which cannot be relied on to follow a flipping style.
  */
 export const CameraStage = memo(function CameraStage({
   device,
   videoOutput,
   fps,
-  isFront,
-  mirrorVideo = false,
   isActive,
   brightness = 0,
   zoom = 1,
@@ -180,12 +163,15 @@ export const CameraStage = memo(function CameraStage({
         ref={cameraRef}
         onStarted={handleStarted}
         onStopped={handleStopped}
-        style={[StyleSheet.absoluteFill, previewNeedsUnmirroring(isFront, mirrorVideo) && styles.unmirrored]}
+        style={StyleSheet.absoluteFill}
         device={device}
         isActive={isActive}
         outputs={outputs}
         constraints={constraints}
-        mirrorMode={isFront && mirrorVideo ? 'on' : 'off'}
+        // Preview only: the platform's default, which mirrors front cameras.
+        previewMirrorMode="auto"
+        // The recording: never mirrored, on either camera.
+        mirrorMode="off"
         // Gentler focus hunting, so refocusing doesn't pulse in the video.
         enableSmoothAutoFocus={device.supportsSmoothAutoFocus === true}
         orientationSource="interface"
@@ -199,8 +185,5 @@ const styles = StyleSheet.create({
   placeholder: {
     ...StyleSheet.absoluteFill,
     backgroundColor: '#05060A',
-  },
-  unmirrored: {
-    transform: [{ scaleX: -1 }],
   },
 });

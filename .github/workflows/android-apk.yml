@@ -31,6 +31,10 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
+      # The front preview's mirroring depends on patches/ being applied.
+      - name: Check the camera patch is applied
+        run: npx jest previewMirroring
+
       - name: Generate native Android project
         run: npx expo prebuild --platform android --no-install
         env:

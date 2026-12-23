@@ -16,7 +16,6 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
 import { SCRIPT_HOLD_DELAY_MS } from '../components/ScriptOverlay';
 import { computeOverlayHeight } from '../components/TeleprompterStage';
-import { previewNeedsUnmirroring } from '../components/CameraStage';
 import { CAMERA_IDLE_SLEEP_MS, TeleprompterScreen } from '../screens/TeleprompterScreen';
 import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
 
@@ -422,44 +421,25 @@ describe('permissions', () => {
 // ---------------------------------------------------------------------------
 
 describe('camera, mirroring and quality', () => {
-  it('flips the preview back by hand only where it would show mirrored', () => {
-    expect(previewNeedsUnmirroring(true, false, 'android', 32)).toBe(true);
-    expect(previewNeedsUnmirroring(true, false, 'android', 34)).toBe(false);
-    expect(previewNeedsUnmirroring(true, false, 'ios', 18)).toBe(false);
-    expect(previewNeedsUnmirroring(true, true, 'android', 32)).toBe(true);
-    expect(previewNeedsUnmirroring(true, true, 'android', 34)).toBe(true);
-    expect(previewNeedsUnmirroring(false, true, 'android', 30)).toBe(false);
-  });
-
-  it('mirrors only the saved front-camera video when switched on in Settings', async () => {
+  it('never mirrors the saved video, even if an older version had that switched on', async () => {
+    await seedSettings({ mirrorVideo: true });
     await renderMainScreen();
-    await fireEvent.press(screen.getByTestId('settings-button'));
-    expect(screen.getByTestId('mirror-video-switch').props.value).toBe(false);
-    await fireEvent(screen.getByTestId('mirror-video-switch'), 'valueChange', true);
-    await act(async () => {});
-    expect(mockCameraProps!.mirrorMode).toBe('on');
-    // The preview is flipped back, so it still shows the true view.
-    expect(cameraStyle().transform).toEqual([{ scaleX: -1 }]);
-    const saved = JSON.parse(
-      (AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string,
-    ) as { mirrorVideo: boolean };
-    expect(saved.mirrorVideo).toBe(true);
-
-    await fireEvent.press(screen.getByTestId('settings-sheet-close'));
-    await advance(500);
-    // The back camera is never mirrored.
-    await fireEvent.press(screen.getByTestId('flip-camera-button'));
     expect(mockCameraProps!.mirrorMode).toBe('off');
-    expect(cameraStyle().transform).toBeUndefined();
+
+    await fireEvent.press(screen.getByTestId('settings-button'));
+    expect(screen.queryByTestId('mirror-video-switch')).toBeNull();
+    expect(screen.queryByText('Mirror saved video')).toBeNull();
   });
 
-  it('does not mirror the front camera by default, in the saved video or the preview', async () => {
+  it('shows the front camera like a mirror but saves it unmirrored', async () => {
     await renderMainScreen();
 
     const props = mockCameraProps!;
     expect((props.device as DeviceLike).id).toBe('front-camera');
     expect(props.isActive).toBe(true);
+    expect(props.previewMirrorMode).toBe('auto');
     expect(props.mirrorMode).toBe('off');
+    // The platform mirrors the preview; a style flip on top would undo it.
     expect(cameraStyle().transform).toBeUndefined();
     expect(props.constraints).toEqual([{ binned: true }]);
     expect(props.outputs).toEqual([{ createRecorder: mockCreateRecorder }]);
@@ -498,6 +478,8 @@ describe('camera, mirroring and quality', () => {
     await fireEvent.press(screen.getByTestId('flip-camera-button'));
     expect((mockCameraProps!.device as DeviceLike).id).toBe('back-camera');
     expect(cameraStyle().transform).toBeUndefined();
+    // 'auto' only mirrors front cameras.
+    expect(mockCameraProps!.previewMirrorMode).toBe('auto');
     expect(mockCameraProps!.mirrorMode).toBe('off');
     expect(Haptics.selectionAsync).toHaveBeenCalled();
 
