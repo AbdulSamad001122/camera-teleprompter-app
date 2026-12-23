@@ -70,6 +70,8 @@ npx eas-cli build --profile preview --platform android       # standalone APK
 
 `eas.json` is already configured. The free plan works but builds can wait in a queue. For a development build, install it on the device and run `npm start`, then scan the QR code from the development build.
 
+The development build installs as **Teleprompter Dev** (orange icon, `com.telepromptercam.app.dev`), so it can stay on the phone next to the final app. The two keep separate scripts and settings. The switch is `APP_VARIANT` in `eas.json`, read by `app.config.js`.
+
 ### Option C — Android Studio / local SDK
 
 Requires JDK 17 and the Android SDK (`ANDROID_HOME`) with a device or emulator connected:
