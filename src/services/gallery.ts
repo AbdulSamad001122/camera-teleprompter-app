@@ -59,8 +59,11 @@ export async function saveRecordingToGallery(recordingPath: string): Promise<Gal
     const asset = await Asset.create(uri);
     assetId = asset?.id ?? null;
     try {
-      await Album.create(GALLERY_ALBUM_NAME, [asset]);
+      const album = await Album.create(GALLERY_ALBUM_NAME, [asset]);
       addedToAlbum = true;
+      if (Platform.OS === 'android' && Number(Platform.Version) < 30) {
+        assetId = await movedAssetId(album, assetId);
+      }
     } catch (error) {
       console.warn('[gallery] Video saved, but the album could not be created.', error);
     }
@@ -74,6 +77,20 @@ export async function saveRecordingToGallery(recordingPath: string): Promise<Gal
   }
 
   return { fileName: fileNameFromPath(recordingPath), addedToAlbum, assetId };
+}
+
+/**
+ * Before Android 11, making the album moves the video and gives it a new id;
+ * `asset.id` keeps the old one. The album was just made for this one video.
+ */
+async function movedAssetId(album: Album, previousId: string | null): Promise<string | null> {
+  try {
+    const [moved] = await album.getAssets();
+    return moved?.id ?? previousId;
+  } catch (error) {
+    console.warn('[gallery] Could not look up the moved video.', error);
+    return previousId;
+  }
 }
 
 /**
@@ -113,4 +130,61 @@ export async function openRecordingInGallery(assetId: string | null): Promise<bo
     console.warn('[gallery] Could not open the recording.', error);
   }
   return false;
+}
+
+export interface RecordingCheck {
+  /**
+   * True only when the video is certainly gone from the gallery (deleted, or
+   * in the phone's bin). Any other problem leaves it false, so a take is never
+   * hidden because of a passing error or missing gallery access.
+   */
+  missing: boolean;
+  /** Length in seconds, when known. */
+  duration: number | null;
+}
+
+/** expo-media-library's answers for an item that no longer exists. */
+const MISSING_CODES = ['ERR_ASSET_PROPERTY_NOT_FOUND', 'ERR_ASSET_NOT_FOUND'];
+
+/** Android renames a video in the bin to `.trashed-<expiry>-<name>`. */
+const IN_BIN = /\/\.trashed-[^/]*$/;
+
+/**
+ * Android also answers "not found" for videos the app may not see, such as
+ * takes from before a reinstall, so that only counts with full access.
+ */
+async function hasFullVideoAccess(): Promise<boolean> {
+  try {
+    return (await MediaLibrary.getPermissions(false, ['video'])).accessPrivileges === 'all';
+  } catch {
+    return false;
+  }
+}
+
+function isMissingError(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && MISSING_CODES.includes(code);
+}
+
+/** Looks a saved take up in the gallery. Never throws. */
+export async function checkRecording(assetId: string): Promise<RecordingCheck> {
+  let asset: Asset;
+  try {
+    asset = new Asset(assetId);
+    await asset.getFilename();
+  } catch (error) {
+    return { missing: isMissingError(error) && (await hasFullVideoAccess()), duration: null };
+  }
+  if (Platform.OS === 'android') {
+    const path = await asset.getUri().catch(() => '');
+    if (IN_BIN.test(path)) return { missing: true, duration: null };
+  }
+  try {
+    const duration = await asset.getDuration();
+    if (duration === null || !Number.isFinite(duration)) return { missing: false, duration: null };
+    // Android hands back the gallery's own milliseconds, iOS seconds.
+    return { missing: false, duration: Platform.OS === 'android' ? duration / 1000 : duration };
+  } catch {
+    return { missing: false, duration: null };
+  }
 }

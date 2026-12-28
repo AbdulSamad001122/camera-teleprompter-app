@@ -1,0 +1,25 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.driveaccess'
+version = '1.0.0'
+
+expoModule {
+  // Lives in this app's modules/ folder; never published.
+  canBePublished false
+}
+
+android {
+  namespace "expo.modules.driveaccess"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // Google's AuthorizationClient: asks for Drive access and hands out tokens.
+  implementation "com.google.android.gms:play-services-auth:22.0.0"
+}

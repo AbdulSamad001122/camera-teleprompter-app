@@ -39,6 +39,8 @@ import { clamp, clampFontSize, clampWpm, countWords } from '../engine/scrollEngi
 import { useAppIsActive } from '../hooks/useAppIsActive';
 import { useCameraVideoOutput } from '../hooks/useCameraVideoOutput';
 import { remoteKeysSupported } from '../../modules/remote-keys';
+import { useDrive } from '../hooks/useDrive';
+import { useReels } from '../hooks/useReels';
 import { useRemoteControl } from '../hooks/useRemoteControl';
 import { useSettings } from '../hooks/useSettings';
 import { useVideoRecording, VIDEO_PAUSE_SUPPORTED } from '../hooks/useVideoRecording';
@@ -51,6 +53,7 @@ import { readScrollDiagnosticsNow, updateScrollDiagnostics } from '../services/s
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
+import { ReelsPage } from './ReelsPage';
 
 const TOAST_VISIBLE_MS = 3200;
 const DEVICE_WAIT_MS = 6000;
@@ -212,18 +215,24 @@ export function TeleprompterScreen() {
   // The remote was pressed while the last take was still being saved: the next
   // one starts as soon as that is done.
   const [nextTakeQueued, setNextTakeQueued] = useState(false);
+  const reels = useReels();
+  const { addTake, setTakeBest } = reels;
+  // The take that was just saved, offered as a best take until the next one.
+  const [lastTakeId, setLastTakeId] = useState<string | null>(null);
   const handleSaved = useCallback(
     (result: GallerySaveResult) => {
       if (result.assetId) {
         updateSettings({ lastRecordingId: result.assetId });
         void saveSettingsNow();
+        addTake(result.assetId);
+        setLastTakeId(result.assetId);
       }
       showToast(
         result.addedToAlbum ? `Saved to ${GALLERY_ALBUM_NAME}` : 'Saved to Gallery',
         'success',
       );
     },
-    [showToast, updateSettings, saveSettingsNow],
+    [showToast, updateSettings, saveSettingsNow, addTake],
   );
   const handleOpenLastRecording = useCallback(() => {
     void openRecordingInGallery(settings.lastRecordingId).then((opened) => {
@@ -252,6 +261,8 @@ export function TeleprompterScreen() {
       onError: handleRecordingError,
     });
   const isRecording = status === 'recording';
+  // Uploads rest from the countdown until the take is saved.
+  const drive = useDrive(reels.state, status !== 'idle', appIsActive);
   const locked = isRecordingLocked(status);
   const canFlipNow = canFlip && (!locked || (isRecording && otherSupportsPreset));
 
@@ -263,6 +274,24 @@ export function TeleprompterScreen() {
     if (status === 'recording') stop();
     else if (status === 'countdown') cancel();
   }, [appIsActive, status, stop, cancel]);
+
+  // Once a new take is running, the one before it is no longer on offer.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === 'recording') setLastTakeId(null);
+  }, [status]);
+  const currentReel =
+    reels.state.reels.find((reel) => reel.id === reels.state.currentReelId) ?? null;
+  const lastTake = reels.state.takes.find((take) => take.assetId === lastTakeId) ?? null;
+  const handleToggleBest = useCallback(() => {
+    if (!lastTake) return;
+    setTakeBest(lastTake.assetId, !lastTake.best);
+    hapticSelection();
+    showToast(
+      lastTake.best ? 'Removed from best takes' : 'Added to best takes',
+      lastTake.best ? 'info' : 'success',
+    );
+  }, [lastTake, setTakeBest, showToast]);
 
   // Release the frozen take preset once the take is fully over.
   useEffect(() => {
@@ -359,6 +388,19 @@ export function TeleprompterScreen() {
     setDiagnosticsOpen(true);
   }, []);
   const closeDiagnostics = useCallback(() => setDiagnosticsOpen(false), []);
+  const [reelsOpen, setReelsOpen] = useState(false);
+  const openReels = useCallback(() => {
+    setPracticing(false);
+    setReelsOpen(true);
+  }, []);
+  const closeReels = useCallback(() => setReelsOpen(false), []);
+  const handleRecordIn = useCallback(
+    (reelName: string) => {
+      setReelsOpen(false);
+      showToast(`New takes go into ${reelName}`, 'info');
+    },
+    [showToast],
+  );
 
   // ------------------------------------------------------------------ handlers
   // −/+ steps read the newest value (a held button repeats faster than a
@@ -627,7 +669,7 @@ export function TeleprompterScreen() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!practicing && status === 'idle') setRemoteScrolling(false);
   }, [practicing, status]);
-  const anySheetOpen = scriptOpen || fontSizeOpen || settingsOpen || diagnosticsOpen;
+  const anySheetOpen = scriptOpen || fontSizeOpen || settingsOpen || diagnosticsOpen || reelsOpen;
 
   // ------------------------------------------------------------------ camera sleep
   const [cameraSleeping, setCameraSleeping] = useState(false);
@@ -793,13 +835,15 @@ export function TeleprompterScreen() {
 
   return (
     <View style={styles.root} onTouchStart={noteActivity} testID="camera-sleep-touch-root">
-      {cameraSleeping ? null : <KeepScreenOn />}
+      {cameraSleeping || reelsOpen ? null : <KeepScreenOn />}
       <CameraStage
         device={device}
         videoOutput={videoOutput}
         fps={preset.fps}
-        // Off while asleep, and behind the script editor (it hides the preview).
-        isActive={appIsActive && !cameraSleeping && !(scriptOpen && status === 'idle')}
+        // Off while asleep, and behind My Reels and the script editor (they hide the preview).
+        isActive={
+          appIsActive && !cameraSleeping && !((scriptOpen || reelsOpen) && status === 'idle')
+        }
         brightness={settings.brightness}
         zoom={settings.zoom}
         lowNoise={preset.id !== '4k30'}
@@ -814,7 +858,7 @@ export function TeleprompterScreen() {
         <CenterGuide
           showFace={settings.showCenterGuide}
           showLevel={settings.showLevelLine}
-          levelActive={appIsActive && !cameraSleeping}
+          levelActive={appIsActive && !cameraSleeping && !reelsOpen}
         />
       ) : null}
 
@@ -860,6 +904,10 @@ export function TeleprompterScreen() {
               videoPaused={videoPaused}
               reachedEnd={reachedEnd}
               onOpenDiagnostics={openDiagnostics}
+              reelName={currentReel?.name ?? null}
+              onOpenReels={openReels}
+              lastTakeBest={lastTake ? lastTake.best : null}
+              onToggleBest={handleToggleBest}
             />
           }
         />
@@ -958,6 +1006,14 @@ export function TeleprompterScreen() {
         cameraName={device.localizedName}
         onQualityChange={handleSelectQuality}
         onClose={closeSettingsSheet}
+      />
+      <ReelsPage
+        visible={reelsOpen}
+        reels={reels}
+        drive={drive}
+        appIsActive={appIsActive}
+        onClose={closeReels}
+        onRecordIn={handleRecordIn}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />
 

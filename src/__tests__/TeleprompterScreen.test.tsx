@@ -147,6 +147,7 @@ jest.mock('../services/gallery', () => ({
   ...jest.requireActual('../services/gallery'),
   GALLERY_ALBUM_NAME: 'TeleprompterCam',
   saveRecordingToGallery: (...args: unknown[]) => mockSaveToGallery(...args),
+  checkRecording: async () => ({ missing: false, duration: null }),
   discardRecordingFile: (...args: unknown[]) => mockDiscardRecording(...args),
 }));
 
@@ -277,12 +278,11 @@ async function renderMainScreen(): Promise<void> {
   });
 }
 
-/** The settings object from the most recent AsyncStorage write. */
+/** The settings object from the most recent settings write. */
 function lastStored(): Record<string, unknown> {
-  return JSON.parse((AsyncStorage.setItem as jest.Mock).mock.calls.at(-1)[1] as string) as Record<
-    string,
-    unknown
-  >;
+  const writes = (AsyncStorage.setItem as jest.Mock).mock.calls as [string, string][];
+  const last = writes.filter(([key]) => key === SETTINGS_STORAGE_KEY).at(-1)!;
+  return JSON.parse(last[1]) as Record<string, unknown>;
 }
 
 async function advance(ms: number): Promise<void> {
@@ -3321,5 +3321,92 @@ describe('script checkpoint', () => {
     await save('Something completely different for the next video');
     expect(lastStored().checkpoint).toBeNull();
     expect(screen.getByText('Checkpoint removed — its line is gone')).toBeOnTheScreen();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reels and best takes
+// ---------------------------------------------------------------------------
+
+describe('reels', () => {
+  const uri = (n: number) => `content://media/external/video/media/${n}`;
+
+  async function recordTake(n: number): Promise<void> {
+    mockSaveToGallery.mockResolvedValue({
+      fileName: `take-${n}.mp4`,
+      addedToAlbum: true,
+      assetId: uri(n),
+    });
+    await pressRecordAndWaitForCountdownEnd();
+    await waitFor(() => expect(screen.getByTestId('status-chip')).toHaveTextContent(/REC/));
+    await fireEvent.press(screen.getByTestId('record-button'));
+    await act(async () => recorder.finish(`/cache/take-${n}.mp4`));
+    await waitFor(() => expect(screen.getByTestId('reel-chip')).toBeOnTheScreen());
+  }
+
+  async function createReel(name: string): Promise<void> {
+    await fireEvent.press(screen.getByTestId('reel-chip'));
+    await fireEvent.press(screen.getByTestId('new-reel-button'));
+    await fireEvent.changeText(screen.getByTestId('reel-name-input'), name);
+    await fireEvent.press(screen.getByTestId('reel-name-save'));
+  }
+
+  const storedReels = async () =>
+    JSON.parse((await AsyncStorage.getItem('teleprompter.reels.v1'))!) as {
+      reels: { id: string; name: string }[];
+      takes: { assetId: string; reelId: string | null; best: boolean }[];
+    };
+
+  it('records into the chosen reel and marks the last take as best', async () => {
+    await renderMainScreen();
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('My Reels');
+    expect(screen.queryByTestId('best-take-button')).toBeNull();
+
+    await createReel('Day 4');
+    expect(screen.queryByTestId('reels-page')).toBeNull();
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('Day 4');
+
+    await recordTake(1);
+    await fireEvent.press(screen.getByTestId('best-take-button'));
+    expect(screen.getByText('Added to best takes')).toBeOnTheScreen();
+    // The next take gets its own, unmarked button.
+    await recordTake(2);
+    expect(screen.getByTestId('best-take-button').props.accessibilityState).toMatchObject({
+      selected: false,
+    });
+
+    const { reels, takes } = await storedReels();
+    expect(takes).toMatchObject([
+      { assetId: uri(1), reelId: reels[0]!.id, best: true },
+      { assetId: uri(2), reelId: reels[0]!.id, best: false },
+    ]);
+  });
+
+  it('keeps a take recorded without a reel', async () => {
+    await renderMainScreen();
+    await recordTake(1);
+    expect((await storedReels()).takes).toMatchObject([{ assetId: uri(1), reelId: null }]);
+  });
+
+  it('hides the reel and best-take buttons while recording', async () => {
+    await renderMainScreen();
+    await recordTake(1);
+    await pressRecordAndWaitForCountdownEnd();
+    await waitFor(() => expect(screen.getByTestId('status-chip')).toBeOnTheScreen());
+    expect(screen.queryByTestId('reel-chip')).toBeNull();
+    expect(screen.queryByTestId('best-take-button')).toBeNull();
+  });
+
+  it('turns off the camera and the remote while My Reels is open', async () => {
+    await renderMainScreen();
+    expect(mockCameraProps?.isActive).toBe(true);
+    await fireEvent.press(screen.getByTestId('reel-chip'));
+    expect(screen.getByTestId('reels-page')).toBeOnTheScreen();
+    expect(mockCameraProps?.isActive).toBe(false);
+    expect(mockSetRemoteKeysEnabled).toHaveBeenLastCalledWith(false);
+
+    await fireEvent.press(screen.getByTestId('reels-back-button'));
+    expect(mockCameraProps?.isActive).toBe(true);
+    expect(mockSetRemoteKeysEnabled).toHaveBeenLastCalledWith(true);
   });
 });

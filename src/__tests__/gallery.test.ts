@@ -1,6 +1,9 @@
 import { File } from 'expo-file-system';
 
+import { Platform } from 'react-native';
+
 import {
+  checkRecording,
   fileNameFromPath,
   GALLERY_ALBUM_NAME,
   isContentUri,
@@ -13,6 +16,10 @@ const mockRequestPermissions = jest.fn();
 const mockAlbumGet = jest.fn();
 const mockAlbumCreate = jest.fn();
 const mockAssetCreate = jest.fn();
+const mockGetFilename = jest.fn();
+const mockGetDuration = jest.fn();
+const mockGetUri = jest.fn();
+const mockGetPermissions = jest.fn();
 
 jest.mock('expo-file-system', () => ({
   File: jest.fn().mockImplementation(() => ({
@@ -25,11 +32,17 @@ jest.mock('expo-media-library', () => ({
     get: (...args: unknown[]) => mockAlbumGet(...args),
     create: (...args: unknown[]) => mockAlbumCreate(...args),
   },
-  Asset: {
-    create: (...args: unknown[]) => mockAssetCreate(...args),
+  Asset: class {
+    static create(...args: unknown[]): unknown {
+      return mockAssetCreate(...args);
+    }
+    getFilename = () => mockGetFilename();
+    getDuration = () => mockGetDuration();
+    getUri = () => mockGetUri();
   },
   MediaLibrary: {
     requestPermissions: (...args: unknown[]) => mockRequestPermissions(...args),
+    getPermissions: (...args: unknown[]) => mockGetPermissions(...args),
   },
 }));
 
@@ -103,6 +116,25 @@ describe('saveRecordingToGallery', () => {
     expect(mockDelete).toHaveBeenCalledTimes(1);
   });
 
+  it('remembers the new id when an older Android moves the video into the album', async () => {
+    const { OS, Version } = Platform;
+    const set = (os: string, version: unknown) => {
+      const plain = { configurable: true, writable: true };
+      Object.defineProperty(Platform, 'OS', { ...plain, value: os });
+      Object.defineProperty(Platform, 'Version', { ...plain, value: version });
+    };
+    mockAlbumGet.mockResolvedValue(null);
+    mockAssetCreate.mockResolvedValue({ id: 'old' });
+    const getAssets = jest.fn().mockResolvedValue([{ id: 'moved' }]);
+    mockAlbumCreate.mockResolvedValue({ getAssets });
+    set('android', 29);
+    expect((await saveRecordingToGallery(RECORDING_PATH)).assetId).toBe('moved');
+    set('android', 34);
+    expect((await saveRecordingToGallery(RECORDING_PATH)).assetId).toBe('old');
+    expect(getAssets).toHaveBeenCalledTimes(1);
+    set(OS, Version);
+  });
+
   it('still counts the video as saved when creating the album fails', async () => {
     const asset = { id: 'asset-1' };
     mockAlbumGet.mockResolvedValue(null);
@@ -165,5 +197,50 @@ describe('opening a recording', () => {
     expect(isContentUri('content://media/external/video/media/1')).toBe(true);
     expect(isContentUri('ph://ABC')).toBe(false);
     expect(isContentUri(null)).toBe(false);
+  });
+});
+
+describe('checkRecording', () => {
+  const ID = 'content://media/external/video/media/7';
+  const withCode = (code: string) => Object.assign(new Error(code), { code });
+
+  it('reports the length in seconds (Android answers in milliseconds)', async () => {
+    const original = Platform.OS;
+    Platform.OS = 'android';
+    mockGetFilename.mockResolvedValue('take.mp4');
+    mockGetUri.mockRejectedValue(new Error('no path'));
+    mockGetDuration.mockResolvedValue(42_500);
+    expect(await checkRecording(ID)).toEqual({ missing: false, duration: 42.5 });
+    mockGetDuration.mockResolvedValue(null);
+    expect(await checkRecording(ID)).toEqual({ missing: false, duration: null });
+    Platform.OS = original;
+  });
+
+  it('treats a video in the phone\'s bin as missing', async () => {
+    const original = Platform.OS;
+    Platform.OS = 'android';
+    mockGetFilename.mockResolvedValue('take.mp4');
+    mockGetDuration.mockResolvedValue(1000);
+    mockGetUri.mockResolvedValue('file:///storage/DCIM/TeleprompterCam/.trashed-1799-take.mp4');
+    expect((await checkRecording(ID)).missing).toBe(true);
+    mockGetUri.mockResolvedValue('file:///storage/DCIM/TeleprompterCam/take.mp4');
+    expect((await checkRecording(ID)).missing).toBe(false);
+    Platform.OS = original;
+  });
+
+  it('keeps a take it may simply not be allowed to see', async () => {
+    mockGetFilename.mockRejectedValue(withCode('ERR_ASSET_PROPERTY_NOT_FOUND'));
+    mockGetPermissions.mockResolvedValue({ accessPrivileges: 'limited' });
+    expect((await checkRecording(ID)).missing).toBe(false);
+    mockGetPermissions.mockRejectedValue(new Error('unavailable'));
+    expect((await checkRecording(ID)).missing).toBe(false);
+  });
+
+  it('calls a video missing only when the gallery says so', async () => {
+    mockGetPermissions.mockResolvedValue({ accessPrivileges: 'all' });
+    mockGetFilename.mockRejectedValueOnce(withCode('ERR_ASSET_PROPERTY_NOT_FOUND'));
+    expect(await checkRecording(ID)).toEqual({ missing: true, duration: null });
+    mockGetFilename.mockRejectedValueOnce(withCode('ERR_PERMISSION'));
+    expect(await checkRecording(ID)).toEqual({ missing: false, duration: null });
   });
 });

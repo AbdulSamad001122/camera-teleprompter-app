@@ -13,6 +13,8 @@ A React Native (Expo) camera teleprompter for Android (iOS project files are con
 - **Bluetooth shutter remote** (or the volume buttons): press to record / stop, hold to stop or resume the script, keep holding for 2 seconds to throw the take away and start again, and for 4 seconds to throw it away without starting again. A press while a take is still saving starts the next one right after.
 - **Script checkpoint** for recording in parts: scroll to a line and tap the flag in the script card's bottom-left corner. Every take and restart then starts from that line. Tap it during a take to mark where the next part begins; tap it again on the marked line to remove it. It is saved, and stays on the same words when the font size or script changes.
 - Saved recordings go to the system gallery in an album named **TeleprompterCam**, with audio when the microphone is available.
+- **Reels and best takes.** Create a reel ("Day 4"), and every new take goes into it until you switch. After a take, tap **Best take** to mark it. **My Reels** (the folder button under the script card) opens each reel on its best takes, with all takes on a second tab, and plays clips in the app. The videos stay in the gallery and are not copied: the app only stores which reel each one belongs to. A video deleted from the gallery disappears from its reel. Deleting a reel never deletes videos.
+- **Google Drive (optional).** Everything works without it. In My Reels, each person can connect their own Google account; from then on every best take uploads by itself to `Teleprompter Reels/<reel name>/` in their own Drive. Only on Wi-Fi unless you allow mobile data, never while recording, and only while the app is open; an interrupted upload carries on where it stopped. The app can only see files it made itself (`drive.file`) and never deletes anything in Drive. Needs the one-time [Google setup](#google-drive-setup).
 - Quality presets:
   - 1080p · 30 fps · ~12 Mbps (default, always offered)
   - 1080p · 60 fps · ~20 Mbps (offered only when the active camera reports support)
@@ -92,6 +94,8 @@ For a local release APK without EAS or GitHub: `npx expo prebuild --platform and
 | Flip camera button | Switches front/back. Also works while recording, if the other camera supports the chosen quality. If the saved quality is not supported by the new camera, the default 1080p/30 is used until it is available again. |
 | Script button | Opens the editor. Word count is shown; save keeps the script on the overlay, clear empties it. |
 | `Aa` button | Opens the font size sheet (22–60 pt). |
+| Folder button (under the script card) | Opens My Reels: create, choose, rename and delete reels, watch takes. Shows the reel that new takes go into. Hidden during a take. |
+| `Best take` button | Appears after a take is saved, until the next one starts. Tap to mark or unmark that take. |
 | Speed slider (WPM) | Sets reading pace from 60 to 240 WPM in 5 WPM steps. |
 | Overlay handle | Drag up/down to move the script near the lens while idle. Disabled during a take. |
 | Hold anywhere else | Freezes scrolling while held (the Paused badge appears); releasing resumes. The recording timer keeps running. |
@@ -199,3 +203,19 @@ src/
 - **Backgrounding:** recording is intended for foreground use. Backgrounding pauses the camera; background recording is not supported.
 - **Silent video:** without microphone permission, recordings are saved without an audio track.
 - Dependency audit reports moderate advisories in transitive dev dependencies; they have not been addressed.
+
+## Google Drive setup
+
+Done once by the owner of the app, for free. People who use the app only tap **Connect Google Drive**. No key or secret goes into the code.
+
+1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Google Drive API**.
+2. Open **Google Auth Platform**, fill in the app name and support email, and choose the audience **External**.
+3. Under **Data Access**, add the scope `https://www.googleapis.com/auth/drive.file`.
+4. Under **Audience**, press **Publish app** so the status is **In production**. In "Testing", only listed people can connect and they are signed out after 7 days.
+5. Under **Clients**, create two clients of type **Android**, both with the SHA-1 below:
+   - `com.telepromptercam.app` (Teleprompter Camera)
+   - `com.telepromptercam.app.dev` (Teleprompter Dev)
+
+SHA-1 of the apps built on GitHub: `5E:8F:16:06:2E:A3:CD:2C:4A:0D:54:78:76:BA:A6:F3:8C:AB:F6:25`
+
+An app built with EAS, or installed from Google Play, is signed with another key and needs its own Android client with that key's SHA-1.
