@@ -10,6 +10,7 @@ import {
 } from '../engine/remoteGestures';
 
 const VOLUME_UP = 24;
+const VOLUME_DOWN = 25;
 const ENTER = 66;
 
 function setup() {
@@ -186,10 +187,22 @@ describe('remote gestures', () => {
     expect(gestures).toEqual(['press', 'press', 'hold']);
   });
 
-  it('ignores a click Android cancelled, a stray key-up and a reset gesture', () => {
+  it('counts clicks that the phone flags as cancelled', () => {
+    // As logged on a TECNO KL7: every click of the remote, 89 ms long.
+    const { gestures, down, up } = setup();
+    for (let click = 0; click < 3; click += 1) {
+      down();
+      jest.advanceTimersByTime(89);
+      up(VOLUME_UP, { canceled: true });
+      jest.advanceTimersByTime(900);
+    }
+    expect(gestures).toEqual(['press', 'press', 'press']);
+  });
+
+  it('ignores the volume key of a screenshot, a stray key-up and a reset gesture', () => {
     const { gestures, detector, down, up, click } = setup();
-    down();
-    up(VOLUME_UP, { canceled: true });
+    down(VOLUME_DOWN);
+    up(VOLUME_DOWN, { canceled: true });
     up();
     expect(gestures).toEqual([]);
 

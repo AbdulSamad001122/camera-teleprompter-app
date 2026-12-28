@@ -37,6 +37,12 @@ export const REMOTE_BOUNCE_MS = 50;
  */
 export const REMOTE_REPEAT_LOST_MS = 500;
 
+/**
+ * Power + Volume Down takes a screenshot, and Android then cancels the volume
+ * key: that must not start or stop a take.
+ */
+const VOLUME_DOWN = 25;
+
 export type RemoteGesture = 'press' | 'hold' | 'longHold' | 'deleteHold';
 
 export interface RemoteKeyInput {
@@ -48,7 +54,10 @@ export interface RemoteKeyInput {
    * handled here, it is right even if the app was busy. Missing in older builds.
    */
   eventTime?: number;
-  /** Android gave up on the key (e.g. another window opened): not a click. */
+  /**
+   * Android flagged the key-up as cancelled. Some phones do that to every click
+   * of a remote, so it only means something for Volume Down (see below).
+   */
   canceled?: boolean;
 }
 
@@ -155,7 +164,7 @@ export function createRemoteGestureDetector(
     endClick();
     lastKey = keyCode;
     lastEndAt = time;
-    if (wasHeld || event.canceled) return;
+    if (wasHeld || (event.canceled && keyCode === VOLUME_DOWN)) return;
     // Held long enough, but the app was too busy to notice in time.
     onGesture(duration >= holdMs ? 'hold' : 'press');
   };
