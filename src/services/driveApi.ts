@@ -1,10 +1,11 @@
 /**
  * The few Google Drive calls the app needs. Works with the `drive.file`
- * scope, so it only ever sees files and folders the app created.
+ * scope, so it only ever sees files and folders the app created or the user
+ * picked for it.
  */
 
 const API = 'https://www.googleapis.com/drive/v3';
-const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true&fields=id';
 const FOLDER_TYPE = 'application/vnd.google-apps.folder';
 
 /** A dead connection never answers by itself; these end the wait. */
@@ -21,6 +22,8 @@ export type DriveErrorKind =
   /** The Google Cloud project is not set up (yet). */
   | 'setup'
   | 'notFound'
+  /** The main folder is gone: the user has to choose one. */
+  | 'folder'
   /** Busy or a passing server problem. */
   | 'retry'
   | 'invalid';
@@ -44,6 +47,12 @@ interface Answer {
   status: number;
   headers: HttpResponse['headers'];
   body: string;
+}
+
+export interface PickedItem extends FoundFolder {
+  isFolder: boolean;
+  /** The user may put files into it. */
+  writable: boolean;
 }
 
 export interface FoundFolder {
@@ -106,10 +115,29 @@ export class DriveApi {
     return email;
   }
 
+  /** What the user picked in Google's chooser. */
+  async pickedItem(id: string): Promise<PickedItem> {
+    const fields = 'id,name,mimeType,trashed,capabilities(canAddChildren)';
+    const url = `${API}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=${fields}`;
+    const item = (await this.json('GET', url)) as {
+      id: string;
+      name: string;
+      mimeType?: string;
+      trashed?: boolean;
+      capabilities?: { canAddChildren?: boolean };
+    };
+    return {
+      id: item.id,
+      name: item.name,
+      isFolder: item.mimeType === FOLDER_TYPE,
+      writable: item.trashed !== true && item.capabilities?.canAddChildren !== false,
+    };
+  }
+
   /** False when the folder was deleted or moved to Drive's bin. */
   async folderExists(id: string, signal?: AbortSignal): Promise<boolean> {
     try {
-      const url = `${API}/files/${encodeURIComponent(id)}?fields=trashed`;
+      const url = `${API}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=trashed`;
       const folder = (await this.json('GET', url, undefined, signal)) as { trashed?: boolean };
       return folder.trashed !== true;
     } catch (error) {
@@ -118,23 +146,27 @@ export class DriveApi {
     }
   }
 
-  /** Finds the folder the app made for `tag` (maybe under an older name), or makes it. */
+  /**
+   * Finds the folder the app made for `tag`, or makes it. Inside a parent it
+   * may still have an older name; without one (My Drive) the name must match.
+   */
   async findOrCreateFolder(
     tag: string,
     name: string,
     parentId: string | null,
     signal?: AbortSignal,
   ): Promise<FoundFolder> {
-    const quoted = tag.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const quote = (text: string) => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
     const query =
-      `appProperties has { key='reel' and value='${quoted}' }` +
+      `appProperties has { key='reel' and value=${quote(tag)} }` +
+      (parentId ? ` and ${quote(parentId)} in parents` : ` and name=${quote(name)}`) +
       ` and mimeType='${FOLDER_TYPE}' and trashed=false`;
-    const url = `${API}/files?pageSize=1&orderBy=createdTime&fields=files(id,name)&q=${encodeURIComponent(query)}`;
+    const url = `${API}/files?supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1&orderBy=createdTime&fields=files(id,name)&q=${encodeURIComponent(query)}`;
     const found = (await this.json('GET', url, undefined, signal)) as { files?: FoundFolder[] };
     if (found.files?.[0]) return found.files[0];
     const created = (await this.json(
       'POST',
-      `${API}/files?fields=id`,
+      `${API}/files?supportsAllDrives=true&fields=id`,
       {
         name,
         mimeType: FOLDER_TYPE,
@@ -147,7 +179,7 @@ export class DriveApi {
   }
 
   async rename(id: string, name: string, signal?: AbortSignal): Promise<void> {
-    await this.json('PATCH', `${API}/files/${encodeURIComponent(id)}?fields=id`, { name }, signal);
+    await this.json('PATCH', `${API}/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=id`, { name }, signal);
   }
 
   /** Starts an upload; returns the address its bytes go to (valid a week). */

@@ -14,7 +14,7 @@ A React Native (Expo) camera teleprompter for Android (iOS project files are con
 - **Script checkpoint** for recording in parts: scroll to a line and tap the flag in the script card's bottom-left corner. Every take and restart then starts from that line. Tap it during a take to mark where the next part begins; tap it again on the marked line to remove it. It is saved, and stays on the same words when the font size or script changes.
 - Saved recordings go to the system gallery in an album named **TeleprompterCam**, with audio when the microphone is available.
 - **Reels and best takes.** Create a reel ("Day 4"), and every new take goes into it until you switch. After a take, tap **Best take** to mark it. **My Reels** (the folder button under the script card) opens each reel on its best takes, with all takes on a second tab, and plays clips in the app. The videos stay in the gallery and are not copied: the app only stores which reel each one belongs to. A video deleted from the gallery disappears from its reel. Deleting a reel never deletes videos.
-- **Google Drive (optional).** Everything works without it. In My Reels, each person can connect their own Google account; from then on every best take uploads by itself to `Teleprompter Reels/<reel name>/` in their own Drive. Only on Wi-Fi unless you allow mobile data, never while recording, and only while the app is open; an interrupted upload carries on where it stopped. The app can only see files it made itself (`drive.file`) and never deletes anything in Drive. Needs the one-time [Google setup](#google-drive-setup).
+- **Google Drive (optional).** Everything works without it. Each person connects their own Google account and sets a main folder: a new one with any name ("All Reels"), or an existing one picked in Google's own chooser. Nothing uploads by itself, also not best takes: open a reel, tap **Upload**, and send the whole reel, only its best takes, or the clips you tick (long-press a clip to start ticking); the player uploads a single clip. Files go to `<main folder>/<reel name>/Take N.mp4`. Only on Wi-Fi unless you allow mobile data, never while recording, and only while the app is open; an interrupted upload carries on where it stopped. The app can only see files it made and folders you picked (`drive.file`), and never deletes anything in Drive. Needs the one-time [Google setup](#google-drive-setup).
 - Quality presets:
   - 1080p · 30 fps · ~12 Mbps (default, always offered)
   - 1080p · 60 fps · ~20 Mbps (offered only when the active camera reports support)
@@ -208,7 +208,7 @@ src/
 
 Done once by the owner of the app, for free. People who use the app only tap **Connect Google Drive**. No key or secret goes into the code.
 
-1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Google Drive API**.
+1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Google Drive API** and the **Google Picker API** (for choosing an existing folder).
 2. Open **Google Auth Platform**, fill in the app name and support email, and choose the audience **External**.
    Under **Branding**, also add the authorized domain `github.com` and these links, or **Publish app** stays greyed out:
    - Home page: `https://github.com/AbdulSamad001122/camera-teleprompter-app`

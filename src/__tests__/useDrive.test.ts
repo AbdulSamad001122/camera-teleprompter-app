@@ -11,6 +11,7 @@ const mockAccess = {
   getToken: jest.fn(),
   clearToken: jest.fn(async () => {}),
   networkType: jest.fn(() => 'wifi'),
+  pickFolder: jest.fn(),
 };
 jest.mock('../../modules/drive-access', () => ({
   get driveAccess() {
@@ -63,17 +64,28 @@ beforeEach(async () => {
   });
 });
 
-it('connects, uploads the best takes and remembers it', async () => {
+it('connects, uploads only what is asked for, and remembers it', async () => {
   mockAccess.connect.mockResolvedValue('first');
   const { result } = await renderHook(() => useDrive(reels, false, true));
   await act(async () => {});
-  expect(result.current.waitingCount).toBe(1);
-  expect(mockFetch).not.toHaveBeenCalled();
 
   await act(async () => {
     await expect(result.current.connect()).resolves.toBe('connected');
   });
-  await waitFor(() => expect(result.current.waitingCount).toBe(0));
+  const putsBefore = mockFetch.mock.calls.filter(([, init]) => init.method === 'PUT').length;
+  expect(putsBefore).toBe(0);
+  await act(async () => {
+    await expect(result.current.createMainFolder('All Reels')).resolves.toBe('done');
+  });
+  expect(result.current.state).toMatchObject({ rootId: 'folder', rootName: 'All Reels' });
+  expect(result.current.waitingCount).toBe(0);
+  await act(async () => result.current.upload(['content://1']));
+  await waitFor(() =>
+    expect(result.current.state.uploads).toEqual({
+      'content://1': { fileId: 'file', root: 'folder' },
+    }),
+  );
+  expect(result.current.waitingCount).toBe(0);
   expect(result.current.state.account).toBe('me@example.com');
   expect(mockAccess.getToken).toHaveBeenCalledWith('me@example.com');
   expect(mockClose).toHaveBeenCalled();
@@ -109,10 +121,57 @@ it('asks to connect again when Google wants a new login', async () => {
   mockAccess.getToken.mockResolvedValue(null);
   await AsyncStorage.setItem(
     DRIVE_STORAGE_KEY,
-    JSON.stringify({ ...EMPTY_DRIVE, connected: true, account: 'me@example.com' }),
+    JSON.stringify({
+      ...EMPTY_DRIVE,
+      connected: true,
+      account: 'me@example.com',
+      rootId: 'r',
+      queue: ['content://1'],
+    }),
   );
   const { result } = await renderHook(() => useDrive(reels, false, true));
   await waitFor(() =>
     expect(result.current.status).toEqual({ phase: 'stopped', reason: 'auth' }),
   );
+});
+
+describe('choosing an existing folder', () => {
+  const FOLDER = 'application/vnd.google-apps.folder';
+  const choose = async (item: object) => {
+    await AsyncStorage.setItem(
+      DRIVE_STORAGE_KEY,
+      JSON.stringify({ ...EMPTY_DRIVE, connected: true, account: 'me@example.com' }),
+    );
+    mockFetch.mockResolvedValue(answer(200, item));
+    const { result } = await renderHook(() => useDrive(reels, false, true));
+    await waitFor(() => expect(result.current.state.connected).toBe(true));
+    let outcome = '';
+    await act(async () => {
+      outcome = await result.current.chooseMainFolder();
+    });
+    return { outcome, state: result.current.state };
+  };
+
+  it('uses the folder the user picked', async () => {
+    mockAccess.pickFolder.mockResolvedValue(['mine']);
+    const { outcome, state } = await choose({ id: 'mine', name: 'Videos', mimeType: FOLDER });
+    expect(mockAccess.pickFolder).toHaveBeenCalledWith('me@example.com');
+    expect(outcome).toBe('done');
+    expect(state).toMatchObject({ rootId: 'mine', rootName: 'Videos' });
+  });
+
+  it('refuses a file, and keeps quiet about a cancel', async () => {
+    mockAccess.pickFolder.mockResolvedValue(['x']);
+    expect((await choose({ id: 'x', name: 'a.mp4', mimeType: 'video/mp4' })).outcome).toBe(
+      'notAFolder',
+    );
+    mockAccess.pickFolder.mockResolvedValue([]);
+    expect((await choose({})).outcome).toBe('nothing');
+    mockAccess.pickFolder.mockRejectedValue(
+      Object.assign(new Error('x'), { code: 'ERR_DRIVE_CANCELLED' }),
+    );
+    const { outcome, state } = await choose({});
+    expect(outcome).toBe('cancelled');
+    expect(state.rootId).toBeNull();
+  });
 });

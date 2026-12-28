@@ -20,12 +20,14 @@ import expo.modules.kotlin.modules.ModuleDefinition
 /**
  * Google Drive access through Google Play services. Only the `drive.file`
  * scope is ever requested: the app can reach the files and folders it made
- * itself and nothing else in the user's Drive. Google keeps the login; this
+ * itself, or that the user picks for it, and nothing else in their Drive. Google keeps the login; this
  * module only passes on short-lived access tokens and stores nothing.
  */
 class DriveAccessModule : Module() {
   // The connect request whose Google dialog is on screen.
   private var pending: Promise? = null
+  // Whether that request wants the picked folder instead of a token.
+  private var picking = false
 
   private val context: Context
     get() = appContext.reactContext ?: throw Exceptions.ReactContextLost()
@@ -35,30 +37,30 @@ class DriveAccessModule : Module() {
 
     /** Lets the user pick an account and allow access; resolves to a token. */
     AsyncFunction("connect") { promise: Promise ->
-      val activity = appContext.currentActivity
-      if (activity == null || pending != null) {
-        promise.reject("ERR_DRIVE_BUSY", "Google sign-in is already open.", null)
-        return@AsyncFunction
-      }
-      pending = promise
       val request = AuthorizationRequest.builder()
         .setRequestedScopes(SCOPES)
         .setPrompt(AuthorizationRequest.Prompt.SELECT_ACCOUNT)
         .build()
-      Identity.getAuthorizationClient(activity).authorize(request)
-        .addOnSuccessListener { result ->
-          val dialog = result.pendingIntent
-          if (!result.hasResolution() || dialog == null) {
-            finish(result)
-            return@addOnSuccessListener
-          }
-          try {
-            activity.startIntentSenderForResult(dialog.intentSender, REQUEST_CODE, null, 0, 0, 0)
-          } catch (error: Exception) {
-            fail(error)
-          }
-        }
-        .addOnFailureListener { error -> fail(error) }
+      open(request, promise, pick = false)
+    }
+
+    /**
+     * Opens Google's Drive chooser for the connected account. Resolves to the
+     * ids the user picked; Google gives the app access to only those.
+     */
+    AsyncFunction("pickFolder") { email: String, promise: Promise ->
+      val request = AuthorizationRequest.builder()
+        .setRequestedScopes(SCOPES)
+        .setAccount(Account(email, GOOGLE_ACCOUNT_TYPE))
+        .setOptOutIncludingGrantedScopes(true)
+        .setPrompt(AuthorizationRequest.Prompt.CONSENT)
+        .addResourceParameter(AuthorizationRequest.ResourceParameter.PICKER_OAUTH_TRIGGER, "true")
+        .addResourceParameter(
+          AuthorizationRequest.ResourceParameter.PICKER_ALLOW_FOLDER_SELECTION,
+          "true"
+        )
+        .build()
+      open(request, promise, pick = true)
     }
 
     /**
@@ -118,6 +120,31 @@ class DriveAccessModule : Module() {
     }
   }
 
+  /** Shows Google's dialog for `request`; `promise` settles when it closes. */
+  private fun open(request: AuthorizationRequest, promise: Promise, pick: Boolean) {
+    val activity = appContext.currentActivity
+    if (activity == null || pending != null) {
+      promise.reject("ERR_DRIVE_BUSY", "Google sign-in is already open.", null)
+      return
+    }
+    pending = promise
+    picking = pick
+    Identity.getAuthorizationClient(activity).authorize(request)
+      .addOnSuccessListener { result ->
+        val dialog = result.pendingIntent
+        if (!result.hasResolution() || dialog == null) {
+          finish(result)
+          return@addOnSuccessListener
+        }
+        try {
+          activity.startIntentSenderForResult(dialog.intentSender, REQUEST_CODE, null, 0, 0, 0)
+        } catch (error: Exception) {
+          fail(error)
+        }
+      }
+      .addOnFailureListener { error -> fail(error) }
+  }
+
   private fun settle(action: (Promise) -> Unit) {
     val promise = pending ?: return
     pending = null
@@ -126,7 +153,10 @@ class DriveAccessModule : Module() {
 
   private fun finish(result: AuthorizationResult) = settle { promise ->
     val token = result.accessToken
-    if (token != null && result.grantedScopes.contains(DRIVE_FILE)) {
+    if (picking) {
+      val ids = result.tokenResponseParams?.getString(PICKED_IDS).orEmpty()
+      promise.resolve(ids.split(",").map { it.trim() }.filter { it.isNotEmpty() })
+    } else if (token != null && result.grantedScopes.contains(DRIVE_FILE)) {
       promise.resolve(token)
     } else {
       promise.reject("ERR_DRIVE_DENIED", "Drive access was not allowed.", null)
@@ -154,6 +184,7 @@ class DriveAccessModule : Module() {
     const val REQUEST_CODE = 48213
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
     const val DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+    const val PICKED_IDS = "picked_file_ids"
     // Google's wording when no OAuth client matches this app and signing key.
     val SETUP_HINTS = listOf("28444", "UNREGISTERED_ON_API_CONSOLE")
     // Play services was busy, restarting or updating; Google says to try again.

@@ -1,11 +1,13 @@
 import type { NetworkType } from '../../modules/drive-access';
 import {
-  DRIVE_ROOT_NAME,
+  finishUpload,
   folderKey,
   folderName,
+  loseMainFolder,
   setFolder,
-  setUpload,
+  setSession,
   takesToUpload,
+  unqueue,
   type DriveState,
 } from '../engine/drive';
 import { EMPTY_REELS, type ReelsState, type Take } from '../engine/reels';
@@ -20,7 +22,7 @@ export type DriveStatus =
   /** Will carry on by itself. */
   | { phase: 'waiting'; reason: 'wifi' | 'offline' | 'recording' }
   /** Needs the user. */
-  | { phase: 'stopped'; reason: 'auth' | 'full' | 'setup' | 'failed' };
+  | { phase: 'stopped'; reason: 'auth' | 'full' | 'setup' | 'folder' | 'failed' };
 
 export interface TakeFile {
   size: number;
@@ -44,8 +46,6 @@ export interface DriveUploaderDeps {
   openTake: (assetId: string) => Promise<TakeFile | null>;
   network: () => NetworkType;
   onStatus: (status: DriveStatus) => void;
-  /** Best takes whose video is no longer in the gallery. */
-  onGone: (assetIds: string[]) => void;
 }
 
 /** Thrown to leave the loop when uploading has to wait. */
@@ -56,7 +56,7 @@ class Waiting extends Error {
 }
 
 /**
- * Uploads best takes to Drive one at a time, a piece at a time. It can be
+ * Uploads the takes the user asked for to Drive one at a time, a piece at a time. It can be
  * stopped at any moment (a recording starts, the app closes, Wi-Fi drops) and
  * carries on from the last piece Google received.
  */
@@ -69,11 +69,10 @@ export class DriveUploader {
   private again = false;
   /** Takes that failed for good, until `retry`. */
   private readonly skipped = new Set<string>();
-  /** Takes without a video; not a problem, and looked for again on `retry`. */
-  private readonly gone = new Set<string>();
   private checkedFolders = new Set<string>();
-  /** The account the current run uploads to. */
+  /** Where the current run uploads to; it ends when the user changes this. */
   private account: string | null = null;
+  private rootId: string | null = null;
 
   constructor(private readonly deps: DriveUploaderDeps) {}
 
@@ -97,7 +96,6 @@ export class DriveUploader {
   /** The user asks to try again, or the app comes back. */
   retry(): void {
     this.skipped.clear();
-    this.gone.clear();
     this.check();
   }
 
@@ -107,27 +105,28 @@ export class DriveUploader {
   }
 
   private mayContinue(): boolean {
-    const { connected, account } = this.deps.getState();
-    if (this.paused || !connected || account !== this.account) return false;
+    if (this.paused || !this.deps.getState().connected) return false;
+    if (!this.isSameTarget(this.deps.getState())) return false;
     return (
-      this.currentId === null ||
-      this.reels.takes.some((take) => take.assetId === this.currentId && take.best)
+      this.currentId === null || this.wanted().some((take) => take.assetId === this.currentId)
     );
   }
 
   private wanted(): Take[] {
-    return takesToUpload(this.deps.getState(), this.reels).filter(
-      (take) => !this.gone.has(take.assetId),
-    );
+    return takesToUpload(this.deps.getState(), this.reels);
   }
 
   private next(): Take | undefined {
     return this.wanted().find((take) => !this.skipped.has(take.assetId));
   }
 
-  /** Saves a change, unless another account was connected in the meantime. */
+  private isSameTarget(state: DriveState): boolean {
+    return state.account === this.account && state.rootId === this.rootId;
+  }
+
+  /** Saves a change, unless the account or main folder changed meanwhile. */
   private update(change: (state: DriveState) => DriveState): void {
-    this.deps.update((state) => (state.account === this.account ? change(state) : state));
+    this.deps.update((state) => (this.isSameTarget(state) ? change(state) : state));
   }
 
   private async run(): Promise<void> {
@@ -135,7 +134,7 @@ export class DriveUploader {
     this.running = controller;
     this.again = false;
     this.checkedFolders = new Set();
-    this.account = this.deps.getState().account;
+    ({ account: this.account, rootId: this.rootId } = this.deps.getState());
     let status: DriveStatus = { phase: 'idle' };
     try {
       status = await this.work(controller.signal);
@@ -144,7 +143,6 @@ export class DriveUploader {
     }
     this.currentId = null;
     this.running = null;
-    this.deps.onGone([...this.gone]);
     this.deps.onStatus(status);
     // Only set by a change from outside, so a problem never loops by itself.
     if (this.again) void this.run();
@@ -154,11 +152,11 @@ export class DriveUploader {
     if (signal.aborted) return this.restingStatus();
     if (error instanceof Waiting) return { phase: 'waiting', reason: error.reason };
     if (error instanceof DriveError) {
-      if (error.kind === 'auth' || error.kind === 'full' || error.kind === 'setup') {
-        return { phase: 'stopped', reason: error.kind };
-      }
       if (error.kind === 'offline' || error.kind === 'retry') {
         return { phase: 'waiting', reason: 'offline' };
+      }
+      if (error.kind !== 'invalid' && error.kind !== 'notFound') {
+        return { phase: 'stopped', reason: error.kind };
       }
     }
     console.warn('[drive] Upload stopped.', error);
@@ -239,12 +237,10 @@ export class DriveUploader {
   }
 
   private async rootFolder(signal: AbortSignal): Promise<string> {
-    const saved = this.deps.getState().rootId;
-    if (saved && (await this.isUsable(saved, signal))) return saved;
-    const { id } = await this.deps.api.findOrCreateFolder('root', DRIVE_ROOT_NAME, null, signal);
-    this.checkedFolders.add(id);
-    this.update((state) => ({ ...state, rootId: id }));
-    return id;
+    if (this.rootId && (await this.isUsable(this.rootId, signal))) return this.rootId;
+    // Deleted in Drive, or never chosen. Only the user knows where to now.
+    this.update(loseMainFolder);
+    throw new DriveError('folder', 'There is no main folder.');
   }
 
   private async reelFolder(reelId: string | null, signal: AbortSignal): Promise<string> {
@@ -267,7 +263,9 @@ export class DriveUploader {
     const { assetId } = take;
     const file = await this.deps.openTake(assetId);
     if (!file) {
-      this.gone.add(assetId);
+      // No longer in the gallery: there is nothing to upload.
+      this.currentId = null;
+      this.update((state) => unqueue(state, assetId));
       return;
     }
     try {
@@ -292,7 +290,7 @@ export class DriveUploader {
         const folder = await this.reelFolder(take.reelId, signal);
         session = await this.deps.api.startUpload(`Take ${take.number}.mp4`, folder, size, signal);
         const started = { session, size };
-        this.update((state) => setUpload(state, assetId, started));
+        this.update((state) => setSession(state, assetId, started));
       }
 
       let stuck = 0;
@@ -316,7 +314,7 @@ export class DriveUploader {
         error instanceof DriveError &&
         (error.kind === 'invalid' || error.kind === 'notFound')
       ) {
-        this.update((state) => setUpload(state, assetId, {}));
+        this.update((state) => setSession(state, assetId, null));
       }
       throw error;
     } finally {
@@ -336,6 +334,8 @@ export class DriveUploader {
   }
 
   private finish(assetId: string, fileId: string): void {
-    this.update((state) => setUpload(state, assetId, { fileId }));
+    // No longer the current take: leaving the queue must not abort the run.
+    this.currentId = null;
+    this.update((state) => finishUpload(state, assetId, fileId));
   }
 }

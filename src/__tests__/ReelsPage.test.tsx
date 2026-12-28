@@ -52,6 +52,7 @@ let drive: UseDriveResult;
 const driveWith = (state: Partial<DriveState>, extra: Partial<UseDriveResult> = {}) => {
   drive = {
     supported: true,
+    canChooseFolder: true,
     state: { ...EMPTY_DRIVE, ...state },
     status: { phase: 'idle' },
     waitingCount: 0,
@@ -60,6 +61,10 @@ const driveWith = (state: Partial<DriveState>, extra: Partial<UseDriveResult> = 
     disconnect: jest.fn(),
     setWifiOnly: jest.fn(),
     retry: jest.fn(),
+    upload: jest.fn(),
+    cancelUploads: jest.fn(),
+    createMainFolder: jest.fn().mockResolvedValue('done'),
+    chooseMainFolder: jest.fn().mockResolvedValue('done'),
     ...extra,
   };
 };
@@ -235,7 +240,12 @@ it('shows takes recorded without a reel', async () => {
   expect(screen.queryByTestId('reel-delete-button')).toBeNull();
 });
 
-const online = { connected: true, account: 'me@example.com' };
+const online = {
+  connected: true,
+  account: 'me@example.com',
+  rootId: 'root',
+  rootName: 'All Reels',
+};
 
 it('connects Google Drive, and explains a failure but not a cancel', async () => {
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
@@ -262,18 +272,18 @@ it('says when the installed app is too old for Drive', async () => {
 });
 
 it.each<[Partial<UseDriveResult>, string]>([
-  [{}, 'All best takes are in Drive'],
+  [{}, 'Main folder: All Reels'],
   [
     { waitingCount: 3, status: { phase: 'uploading', assetId: 'x', progress: 0.459 } },
     'Uploading 45% · 2 more',
   ],
   [
     { waitingCount: 1, status: { phase: 'waiting', reason: 'wifi' } },
-    '1 best take waiting for Wi-Fi',
+    '1 clip waiting for Wi-Fi',
   ],
   [
     { waitingCount: 2, status: { phase: 'waiting', reason: 'offline' } },
-    '2 best takes waiting for internet',
+    '2 clips waiting for internet',
   ],
   [{ waitingCount: 2, status: { phase: 'stopped', reason: 'full' } }, 'Your Google Drive is full'],
 ])('shows what Drive is doing (%#)', async (extra, text) => {
@@ -306,12 +316,185 @@ it.each([
   expect(drive[action]).toHaveBeenCalledTimes(1);
 });
 
-it('marks which best takes are in Drive', async () => {
-  driveWith({ ...online, uploads: { [uri(2)]: { fileId: 'f' } } });
-  await open([take(1), take(2, { best: true }), take(3, { best: true })]);
+it('changes the main folder: a new one by name, or an existing one', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  driveWith(online);
+  await open();
+  await fireEvent.press(screen.getByTestId('drive-card'));
+  await fireEvent.press(screen.getByTestId('drive-folder-row'));
+  await fireEvent.changeText(screen.getByTestId('drive-folder-input'), '  My   Reels ');
+  expect(screen.getByTestId('drive-path')).toHaveTextContent('My Reels › Day 4 › Take 1.mp4');
+  await fireEvent.press(screen.getByTestId('drive-folder-create'));
+  expect(drive.createMainFolder).toHaveBeenCalledWith('My Reels');
+  expect(screen.getByTestId('drive-sheet')).toBeOnTheScreen();
+
+  (drive.chooseMainFolder as jest.Mock).mockResolvedValue('notAFolder');
+  await fireEvent.press(screen.getByTestId('drive-folder-row'));
+  await fireEvent.press(screen.getByTestId('drive-folder-choose'));
+  expect(alert).toHaveBeenCalledWith('Main folder not set', expect.stringContaining('file'));
+  expect(screen.getByTestId('drive-folder-input')).toBeOnTheScreen();
+});
+
+const openUpload = async () => {
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('reel-upload-button'));
+};
+
+it('never uploads by marking a take as best', async () => {
+  driveWith(online);
+  await open();
   await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
   await fireEvent.press(screen.getByTestId('reel-tab-all'));
-  expect(screen.getByTestId('take-2-in-drive')).toBeOnTheScreen();
-  expect(screen.getByTestId('take-3-not-in-drive')).toBeOnTheScreen();
-  expect(screen.queryByTestId('take-1-not-in-drive')).toBeNull();
+  await fireEvent.press(screen.getByTestId('take-1-star'));
+  expect(drive.upload).not.toHaveBeenCalled();
+});
+
+it('walks through connecting and the main folder before the first upload', async () => {
+  driveWith({});
+  const view = await open();
+  await openUpload();
+  await fireEvent.press(screen.getByTestId('drive-connect-button'));
+  expect(drive.connect).toHaveBeenCalled();
+
+  driveWith({ connected: true, account: 'me@example.com' });
+  await view.rerender(<Page />);
+  await fireEvent.press(screen.getByTestId('drive-folder-create'));
+  expect(drive.createMainFolder).toHaveBeenCalledWith('All Reels');
+
+  driveWith(online);
+  await view.rerender(<Page />);
+  expect(screen.getByTestId('drive-path')).toHaveTextContent('All Reels › Day 4');
+  await fireEvent.press(screen.getByTestId('upload-all'));
+  expect(drive.upload).toHaveBeenCalledWith([uri(1), uri(2), uri(3)]);
+  expect(screen.queryByTestId('upload-sheet')).toBeNull();
+});
+
+it('uploads only what is new, or only the best takes', async () => {
+  driveWith({ ...online, uploads: { [uri(1)]: { fileId: 'f' } } });
+  await open();
+  await openUpload();
+  expect(screen.getByText('2 clips · 1 already in Drive')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('upload-best'));
+  expect(drive.upload).toHaveBeenCalledWith([uri(2)]);
+});
+
+it('asks before uploading a finished reel again', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  driveWith({ ...online, uploads: { [uri(1)]: { fileId: 'f' } } });
+  await open([take(1)]);
+  await openUpload();
+  await fireEvent.press(screen.getByTestId('upload-all'));
+  expect(drive.upload).not.toHaveBeenCalled();
+  await act(async () => alert.mock.calls.at(-1)![2]![1]!.onPress!());
+  expect(drive.upload).toHaveBeenCalledWith([uri(1)]);
+});
+
+it('uploads the clips that are ticked', async () => {
+  driveWith({ ...online, uploads: { [uri(2)]: { fileId: 'f' } } });
+  await open([1, 2, 3, 4].map((n) => take(n)));
+  await openUpload();
+  await fireEvent.press(screen.getByTestId('upload-choose'));
+  expect(screen.getByTestId('upload-selected')).toBeDisabled();
+  await fireEvent.press(screen.getByTestId('take-4'));
+  await fireEvent.press(screen.getByTestId('take-1'));
+  expect(screen.getByText('2 selected')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByText('Upload 2 clips'));
+  expect(drive.upload).toHaveBeenCalledWith([uri(1), uri(4)]);
+  expect(screen.queryByTestId('upload-selected')).toBeNull();
+});
+
+it('warns when a ticked clip is in Drive already, and can skip it', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  driveWith({ ...online, uploads: { [uri(2)]: { fileId: 'f' } } });
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent(screen.getByTestId('take-2'), 'longPress');
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  await fireEvent.press(screen.getByTestId('take-1'));
+  await fireEvent.press(screen.getByTestId('upload-selected'));
+  expect(drive.upload).not.toHaveBeenCalled();
+  const buttons = alert.mock.calls.at(-1)![2]!;
+  await act(async () => buttons.find((button) => button.text === 'Only new clips')!.onPress!());
+  expect(drive.upload).toHaveBeenCalledWith([uri(1)]);
+});
+
+it('warns about copies also when Drive was only connected on the way', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const known = { ...online, uploads: { [uri(2)]: { fileId: 'f' } } };
+  driveWith({ ...known, connected: false });
+  const view = await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('take-2'));
+  await fireEvent.press(screen.getByTestId('player-upload'));
+  driveWith(known);
+  await view.rerender(<Page />);
+  await fireEvent.press(screen.getByTestId('upload-chosen'));
+  expect(alert).toHaveBeenCalledWith('1 clip is already in Drive', expect.any(String), expect.any(Array));
+  expect(drive.upload).not.toHaveBeenCalled();
+});
+
+it('can switch account or disconnect before choosing a main folder', async () => {
+  driveWith({ connected: true, account: 'wrong@example.com' });
+  await open();
+  await fireEvent.press(screen.getByTestId('drive-card'));
+  expect(screen.getByText('wrong@example.com')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('drive-other-account'));
+  expect(drive.connect).toHaveBeenCalledTimes(1);
+  await fireEvent.press(screen.getByTestId('drive-disconnect-button'));
+  expect(drive.disconnect).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId('drive-setup-sheet')).toBeNull();
+});
+
+it('starts choosing with a long press, and back stops choosing', async () => {
+  driveWith(online);
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent(screen.getByTestId('take-2'), 'longPress');
+  expect(screen.getByText('1 selected')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  await fireEvent.press(screen.getByTestId('select-all'));
+  expect(screen.getByText('3 selected')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByText('Clear'));
+  expect(screen.getByText('Choose clips')).toBeOnTheScreen();
+  await pressBack();
+  expect(screen.getByTestId('reel-upload-button')).toBeOnTheScreen();
+  expect(drive.upload).not.toHaveBeenCalled();
+});
+
+it('keeps the Drive sheet open when the clip in the player finishes', async () => {
+  const queued = { waitingCount: 1, status: { phase: 'uploading', assetId: uri(2), progress: 0 } };
+  driveWith({ ...online, queue: [uri(2)] }, queued as Partial<UseDriveResult>);
+  const view = await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('take-2'));
+  await fireEvent.press(screen.getAllByTestId('upload-strip').at(-1)!);
+  expect(screen.getByTestId('drive-sheet')).toBeOnTheScreen();
+  driveWith({ ...online, uploads: { [uri(2)]: { fileId: 'f' } } });
+  await view.rerender(<Page />);
+  expect(screen.getByTestId('drive-sheet')).toBeOnTheScreen();
+  expect(screen.queryByTestId('upload-strip')).toBeNull();
+});
+
+it('uploads one clip from the player', async () => {
+  driveWith(online);
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('take-2'));
+  await fireEvent.press(screen.getByTestId('player-upload'));
+  expect(drive.upload).toHaveBeenCalledWith([uri(2)]);
+});
+
+it('shows an upload in the reel, and can cancel it', async () => {
+  driveWith(
+    { ...online, queue: [uri(2)], uploads: { [uri(1)]: { fileId: 'f' } } },
+    { waitingCount: 1, status: { phase: 'uploading', assetId: uri(2), progress: 0.5 } },
+  );
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  expect(screen.getByTestId('take-1-done')).toBeOnTheScreen();
+  expect(screen.getByTestId('take-2-queued')).toBeOnTheScreen();
+  expect(screen.getByText('Uploading 50%')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('upload-strip-cancel'));
+  expect(drive.cancelUploads).toHaveBeenCalled();
 });

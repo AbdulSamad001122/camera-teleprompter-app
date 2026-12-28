@@ -3,7 +3,14 @@ import { File, FileMode } from 'expo-file-system';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 
 import { driveAccess } from '../../modules/drive-access';
-import { connectAccount, takesToUpload, type DriveState } from '../engine/drive';
+import {
+  connectAccount,
+  queueUploads,
+  setMainFolder,
+  takesToUpload,
+  type DriveFolder,
+  type DriveState,
+} from '../engine/drive';
 import type { ReelsState } from '../engine/reels';
 import { DriveApi, DriveError, type HttpFetch } from '../services/driveApi';
 import { DriveStore } from '../services/driveStorage';
@@ -15,18 +22,38 @@ export const DRIVE_RECHECK_MS = 20_000;
 
 export type ConnectResult = 'connected' | 'cancelled' | 'offline' | 'setup' | 'failed';
 
+export type FolderResult =
+  | 'done'
+  | 'cancelled'
+  /** Google's chooser closed without a choice. */
+  | 'nothing'
+  | 'notAFolder'
+  | 'notWritable'
+  | 'offline'
+  | 'setup'
+  | 'auth'
+  | 'failed';
+
 export interface UseDriveResult {
   /** False in app builds made before Drive was added. */
   supported: boolean;
   state: DriveState;
   status: DriveStatus;
-  /** Best takes that still have to be uploaded. */
+  /** False in app builds made before folders could be chosen. */
+  canChooseFolder: boolean;
+  /** Takes the user asked for that still have to be uploaded. */
   waitingCount: number;
   connecting: boolean;
   connect: () => Promise<ConnectResult>;
-  /** Stops uploading. Nothing in Drive is removed. */
+  /** Stops and forgets the uploads asked for. Nothing in Drive is removed. */
   disconnect: () => void;
   setWifiOnly: (wifiOnly: boolean) => void;
+  /** Makes the main folder in My Drive (or finds the one made before). */
+  createMainFolder: (name: string) => Promise<FolderResult>;
+  /** Lets the user choose an existing folder in Google's own chooser. */
+  chooseMainFolder: () => Promise<FolderResult>;
+  upload: (assetIds: string[]) => void;
+  cancelUploads: () => void;
   retry: () => void;
 }
 
@@ -61,18 +88,17 @@ async function openTake(assetId: string): Promise<TakeFile | null> {
 }
 
 /**
- * The Google Drive connection, and the upload of best takes in the
- * background of the open app. `busy` rests it while a take is recorded.
+ * The Google Drive connection, and the upload of the takes the user asked for
+ * in the background of the open app. `busy` rests it while a take is recorded.
  */
 export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean): UseDriveResult {
   const [store] = useState(() => new DriveStore());
   const state = useSyncExternalStore(store.subscribe, store.get);
   const [status, setStatus] = useState<DriveStatus>({ phase: 'idle' });
-  const [gone, setGone] = useState<string[]>([]);
   const [connecting, setConnecting] = useState(false);
 
-  const [uploader] = useState(() => {
-    const api = new DriveApi({
+  const [{ api, uploader }] = useState(() => {
+    const driveApi = new DriveApi({
       fetch: httpFetch,
       getToken: async () => {
         const email = store.get().account;
@@ -88,15 +114,15 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
       },
       clearToken: async (token) => driveAccess?.clearToken(token),
     });
-    return new DriveUploader({
-      api,
+    const driveUploader = new DriveUploader({
+      api: driveApi,
       getState: store.get,
       update: store.update,
       openTake,
       network: () => driveAccess?.networkType() ?? 'none',
       onStatus: setStatus,
-      onGone: setGone,
     });
+    return { api: driveApi, uploader: driveUploader };
   });
 
   const [loaded, setLoaded] = useState(false);
@@ -112,7 +138,16 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
 
   useEffect(() => {
     if (loaded && driveAccess) uploader.setInput(reels, busy);
-  }, [loaded, uploader, reels, busy, state.connected, state.wifiOnly]);
+  }, [
+    loaded,
+    uploader,
+    reels,
+    busy,
+    state.connected,
+    state.wifiOnly,
+    state.rootId,
+    state.queue,
+  ]);
   useEffect(() => () => uploader.stop(), [uploader]);
 
   // Coming back to the app is a fresh chance for everything that failed.
@@ -155,21 +190,74 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
   }, [store, uploader]);
 
   const disconnect = useCallback(
-    () => store.update((current) => ({ ...current, connected: false })),
+    () => store.update((current) => ({ ...current, connected: false, queue: [] })),
     [store],
   );
   const setWifiOnly = useCallback(
     (wifiOnly: boolean) => store.update((current) => ({ ...current, wifiOnly })),
     [store],
   );
+  const setFolderFrom = useCallback(
+    async (find: (account: string) => Promise<DriveFolder | FolderResult>): Promise<FolderResult> => {
+      const { account } = store.get();
+      if (!account) return 'auth';
+      try {
+        const found = await find(account);
+        if (typeof found === 'string') return found;
+        store.update((current) =>
+          current.account === account ? setMainFolder(current, found) : current,
+        );
+        uploader.retry();
+        return 'done';
+      } catch (error) {
+        console.warn('[drive] Could not set the main folder.', error);
+        const code = codeOf(error);
+        if (code === 'ERR_DRIVE_CANCELLED' || code === 'ERR_DRIVE_DENIED') return 'cancelled';
+        if (code === 'ERR_DRIVE' || code === 'ERR_DRIVE_RETRY' || code === 'ERR_DRIVE_BUSY') {
+          return 'failed';
+        }
+        const kind = error instanceof DriveError ? error.kind : code ? signInError(error).kind : '';
+        if (kind === 'offline' || kind === 'retry') return 'offline';
+        return kind === 'setup' || kind === 'auth' ? kind : 'failed';
+      }
+    },
+    [store, uploader],
+  );
+  const createMainFolder = useCallback(
+    (name: string) => setFolderFrom(() => api.findOrCreateFolder('root', name, null)),
+    [setFolderFrom, api],
+  );
+  const chooseMainFolder = useCallback(
+    () =>
+      setFolderFrom(async (account) => {
+        const [id] = (await driveAccess?.pickFolder?.(account)) ?? [];
+        if (!id) return 'nothing';
+        const item = await api.pickedItem(id);
+        if (!item.isFolder) return 'notAFolder';
+        return item.writable ? { id: item.id, name: item.name } : 'notWritable';
+      }),
+    [setFolderFrom, api],
+  );
+  const upload = useCallback(
+    (assetIds: string[]) => {
+      store.update((current) => queueUploads(current, assetIds));
+      uploader.retry();
+    },
+    [store, uploader],
+  );
+  const cancelUploads = useCallback(
+    () => store.update((current) => ({ ...current, queue: [] })),
+    [store],
+  );
   const retry = useCallback(() => uploader.retry(), [uploader]);
   const waitingCount = useMemo(
-    () => takesToUpload(state, reels).filter((take) => !gone.includes(take.assetId)).length,
-    [state, reels, gone],
+    () => takesToUpload(state, reels).length,
+    [state, reels],
   );
 
   return {
     supported: driveAccess !== null,
+    canChooseFolder: typeof driveAccess?.pickFolder === 'function',
     state,
     status,
     waitingCount,
@@ -177,6 +265,10 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
     connect,
     disconnect,
     setWifiOnly,
+    createMainFolder,
+    chooseMainFolder,
+    upload,
+    cancelUploads,
     retry,
   };
 }

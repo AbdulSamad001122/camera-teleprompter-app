@@ -13,12 +13,14 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { DriveCard } from '../components/DriveCard';
 import { ClipPlayer, clipPlayerSupported } from '../components/ClipPlayer';
+import { DriveCard, UploadStrip } from '../components/DriveCard';
+import { isDriveReady, requestUpload, UploadSheet } from '../components/DriveSheets';
+import { alertOldApp, clips } from '../components/driveText';
 import { IconButton } from '../components/IconButton';
 import { RecordingThumbnail } from '../components/RecordingThumbnail';
 import { ReelNameSheet } from '../components/ReelNameSheet';
-import type { DriveUpload } from '../engine/drive';
+import { takeInDrive, type TakeInDrive } from '../engine/drive';
 import { isReelNameTaken, suggestReelName, type Reel, type Take } from '../engine/reels';
 import type { UseDriveResult } from '../hooks/useDrive';
 import type { UseReelsResult } from '../hooks/useReels';
@@ -31,6 +33,8 @@ import { hapticSelection } from '../utils/haptics';
 const COLUMNS = 3;
 const TILE_GAP = 8;
 const NO_REEL_TITLE = 'Not in a reel';
+
+type ReelTab = 'best' | 'all';
 
 export interface ReelsPageProps {
   visible: boolean;
@@ -59,6 +63,11 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
   const [openReelId, setOpenReelId] = useState<string | null | undefined>(undefined);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [naming, setNaming] = useState<'new' | 'rename' | null>(null);
+  const [tab, setTab] = useState<ReelTab>('best');
+  // Ids ticked for an upload; null while not choosing.
+  const [selected, setSelected] = useState<string[] | null>(null);
+  // What the open upload sheet is about: the whole reel, or chosen takes.
+  const [uploading, setUploading] = useState<'reel' | string[] | null>(null);
 
   const assetIds = useMemo(() => state.takes.map((take) => take.assetId), [state.takes]);
   const files = useTakeFiles(assetIds, appIsActive);
@@ -71,8 +80,11 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
   const openReel = state.reels.find((reel) => reel.id === openReelId) ?? null;
   const playing = takes.find((take) => take.assetId === playingId) ?? null;
 
+  const reelTakes = takes.filter((take) => take.reelId === (openReelId ?? null));
+
   const handleBack = () => {
     if (playing) setPlayingId(null);
+    else if (selected) setSelected(null);
     else if (openReelId !== undefined) setOpenReelId(undefined);
     else onClose();
   };
@@ -90,6 +102,29 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
     },
     [reels],
   );
+
+  /** Uploads chosen takes; the sheet only opens when Drive is not set up yet. */
+  const handleUploadChosen = (assetIds: string[]) => {
+    if (!drive.supported) alertOldApp();
+    else if (isDriveReady(drive)) {
+      const chosen = reelTakes.filter((take) => assetIds.includes(take.assetId));
+      requestUpload(drive, chosen, () => setSelected(null));
+    } else setUploading(assetIds);
+  };
+
+  const handleUploadReel = () => {
+    if (drive.supported) setUploading('reel');
+    else alertOldApp();
+  };
+
+  const handleToggleSelected = (assetId: string) => {
+    hapticSelection();
+    setSelected((current) =>
+      current?.includes(assetId)
+        ? current.filter((id) => id !== assetId)
+        : [...(current ?? []), assetId],
+    );
+  };
 
   const handleDelete = (reel: Reel) => {
     Alert.alert(
@@ -141,7 +176,10 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
             takes={takes}
             drive={drive}
             onBack={onClose}
-            onOpen={setOpenReelId}
+            onOpen={(reelId) => {
+              setTab('best');
+              setOpenReelId(reelId);
+            }}
             onRecordIn={handleRecordIn}
             onNew={() => setNaming('new')}
           />
@@ -150,9 +188,16 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
             key={openReelId ?? 'none'}
             reel={openReel}
             isCurrent={openReel !== null && openReel.id === state.currentReelId}
-            takes={takes.filter((take) => take.reelId === openReelId)}
+            takes={reelTakes}
             files={files}
-            uploads={drive.state.connected ? drive.state.uploads : null}
+            tab={tab}
+            onTab={setTab}
+            drive={drive}
+            selected={selected}
+            onSelect={setSelected}
+            onToggleSelected={handleToggleSelected}
+            onUploadReel={handleUploadReel}
+            onUploadChosen={handleUploadChosen}
             onBack={handleBack}
             onPlay={setPlayingId}
             onToggleBest={handleToggleBest}
@@ -170,6 +215,32 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
           reelName={state.reels.find((reel) => reel.id === playing.reelId)?.name ?? NO_REEL_TITLE}
           onBack={() => setPlayingId(null)}
           onToggleBest={handleToggleBest}
+          inDrive={drive.state.connected ? takeInDrive(drive.state, playing.assetId) : 'no'}
+          drive={drive}
+          onUpload={() => handleUploadChosen([playing.assetId])}
+        />
+      ) : null}
+
+      {uploading ? (
+        <UploadSheet
+          drive={drive}
+          reel={openReel}
+          takes={
+            uploading === 'reel'
+              ? reelTakes
+              : reelTakes.filter((take) => uploading.includes(take.assetId))
+          }
+          chosen={uploading !== 'reel'}
+          onChoose={() => {
+            setUploading(null);
+            setTab('all');
+            setSelected([]);
+          }}
+          onStarted={() => {
+            setUploading(null);
+            setSelected(null);
+          }}
+          onClose={() => setUploading(null)}
         />
       ) : null}
 
@@ -326,8 +397,15 @@ interface ReelDetailProps {
   isCurrent: boolean;
   takes: Take[];
   files: TakeFiles;
-  /** What is in Drive, or null while it is not connected. */
-  uploads: Record<string, DriveUpload> | null;
+  tab: ReelTab;
+  onTab: (tab: ReelTab) => void;
+  drive: UseDriveResult;
+  /** Ids ticked for an upload; null while not choosing. */
+  selected: string[] | null;
+  onSelect: (assetIds: string[] | null) => void;
+  onToggleSelected: (assetId: string) => void;
+  onUploadReel: () => void;
+  onUploadChosen: (assetIds: string[]) => void;
   onBack: () => void;
   onPlay: (assetId: string) => void;
   onToggleBest: (take: Take) => void;
@@ -341,7 +419,14 @@ function ReelDetail({
   isCurrent,
   takes,
   files,
-  uploads,
+  tab,
+  onTab,
+  drive,
+  selected,
+  onSelect,
+  onToggleSelected,
+  onUploadReel,
+  onUploadChosen,
   onBack,
   onPlay,
   onToggleBest,
@@ -350,15 +435,54 @@ function ReelDetail({
   onDelete,
 }: ReelDetailProps) {
   const { width } = useWindowDimensions();
-  const [tab, setTab] = useState<'best' | 'all'>('best');
   const best = takes.filter((take) => take.best);
   const shown = tab === 'best' ? best : takes;
+  const placeOf = (take: Take): TakeInDrive =>
+    drive.state.connected ? takeInDrive(drive.state, take.assetId) : 'no';
+  // A take on its way cannot be ticked. "Select all" means all new ones, or
+  // everything once nothing is new.
+  const free = shown.filter((take) => placeOf(take) !== 'queued');
+  const fresh = free.filter((take) => placeOf(take) === 'no');
+  const choosable = fresh.length > 0 ? fresh : free;
+  const chosen = takes.filter(
+    (take) => selected?.includes(take.assetId) && placeOf(take) !== 'queued',
+  );
+  const allChosen =
+    choosable.length > 0 && choosable.every((take) => selected?.includes(take.assetId));
   const tileWidth = Math.floor((width - spacing.lg * 2 - TILE_GAP * (COLUMNS - 1)) / COLUMNS);
 
   return (
     <>
-      <Header title={reel?.name ?? NO_REEL_TITLE} onBack={onBack}>
-        {reel ? (
+      <Header
+        title={
+          selected
+            ? chosen.length > 0
+              ? `${chosen.length} selected`
+              : 'Choose clips'
+            : (reel?.name ?? NO_REEL_TITLE)
+        }
+        onBack={onBack}
+      >
+        {selected ? (
+          <Pressable
+            testID="select-all"
+            onPress={() => {
+              const ids = (allChosen ? free : choosable).map((take) => take.assetId);
+              const rest = selected.filter((id) => !ids.includes(id));
+              onSelect(allChosen ? rest : [...rest, ...ids]);
+            }}
+            disabled={choosable.length === 0}
+            hitSlop={8}
+            accessibilityRole="button"
+            style={({ pressed }) => [
+              styles.selectAll,
+              choosable.length === 0 && styles.dimmed,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Text style={styles.recordPillLabel}>{allChosen ? 'Clear' : 'Select all'}</Text>
+          </Pressable>
+        ) : reel ? (
           <>
             <IconButton
               name="pencil"
@@ -382,13 +506,13 @@ function ReelDetail({
         <Tab
           label={`Best takes (${best.length})`}
           selected={tab === 'best'}
-          onPress={() => setTab('best')}
+          onPress={() => onTab('best')}
           testID="reel-tab-best"
         />
         <Tab
           label={`All takes (${takes.length})`}
           selected={tab === 'all'}
-          onPress={() => setTab('all')}
+          onPress={() => onTab('all')}
           testID="reel-tab-all"
         />
       </View>
@@ -420,23 +544,49 @@ function ReelDetail({
             take={item}
             width={tileWidth}
             duration={files.get(item.assetId)?.duration ?? null}
-            inDrive={
-              uploads && item.best ? uploads[item.assetId]?.fileId !== undefined : null
-            }
+            inDrive={placeOf(item)}
+            ticked={selected ? selected.includes(item.assetId) : null}
             onPlay={() => onPlay(item.assetId)}
+            onTick={() => onToggleSelected(item.assetId)}
             onToggleBest={() => onToggleBest(item)}
           />
         )}
       />
 
-      {reel ? (
+      {selected ? (
         <PrimaryButton
-          icon="videocam"
-          label={isCurrent ? 'Continue recording' : 'Record in this reel'}
-          onPress={() => onRecordIn(reel)}
-          testID="reel-record-button"
+          icon="cloud-upload-outline"
+          label={chosen.length > 0 ? `Upload ${clips(chosen.length)}` : 'Upload'}
+          disabled={chosen.length === 0}
+          onPress={() => onUploadChosen(chosen.map((take) => take.assetId))}
+          testID="upload-selected"
         />
-      ) : null}
+      ) : (
+        <>
+          <UploadStrip drive={drive} />
+          <View style={styles.buttonRow}>
+            {takes.length > 0 ? (
+              <PrimaryButton
+                icon="cloud-upload-outline"
+                label="Upload"
+                onPress={onUploadReel}
+                testID="reel-upload-button"
+                quiet={reel !== null}
+                grow
+              />
+            ) : null}
+            {reel ? (
+              <PrimaryButton
+                icon="videocam"
+                label={isCurrent ? 'Continue' : 'Record here'}
+                onPress={() => onRecordIn(reel)}
+                testID="reel-record-button"
+                grow
+              />
+            ) : null}
+          </View>
+        </>
+      )}
     </>
   );
 }
@@ -445,20 +595,43 @@ interface TakeTileProps {
   take: Take;
   width: number;
   duration: number | null;
-  /** Uploaded, still to upload, or null when it does not go to Drive. */
-  inDrive: boolean | null;
+  inDrive: TakeInDrive;
+  /** Ticked or not while choosing clips; null otherwise. */
+  ticked: boolean | null;
   onPlay: () => void;
+  /** Tick or untick; a long press starts choosing with this take. */
+  onTick: () => void;
   onToggleBest: () => void;
 }
 
-function TakeTile({ take, width, duration, inDrive, onPlay, onToggleBest }: TakeTileProps) {
+function TakeTile({
+  take,
+  width,
+  duration,
+  inDrive,
+  ticked,
+  onPlay,
+  onTick,
+  onToggleBest,
+}: TakeTileProps) {
+  const choosing = ticked !== null;
+  const canTick = inDrive !== 'queued';
   return (
-    <View style={[styles.tile, { width, height: Math.round(width * 1.5) }]}>
+    <View
+      style={[
+        styles.tile,
+        { width, height: Math.round(width * 1.5) },
+        choosing && !canTick && styles.dimmed,
+      ]}
+    >
       <Pressable
         testID={`take-${take.number}`}
-        onPress={onPlay}
-        accessibilityRole="button"
-        accessibilityLabel={`Play take ${take.number}`}
+        onPress={choosing ? onTick : onPlay}
+        onLongPress={!choosing && canTick ? onTick : undefined}
+        disabled={choosing && !canTick}
+        accessibilityRole={choosing ? 'checkbox' : 'button'}
+        accessibilityState={choosing ? { checked: ticked, disabled: !canTick } : undefined}
+        accessibilityLabel={choosing ? `Take ${take.number}` : `Play take ${take.number}`}
         style={({ pressed }) => [styles.tileMain, pressed && styles.pressed]}
       >
         <RecordingThumbnail assetId={take.assetId} />
@@ -471,26 +644,38 @@ function TakeTile({ take, width, duration, inDrive, onPlay, onToggleBest }: Take
           ) : null}
         </View>
       </Pressable>
-      {inDrive !== null ? (
+      {inDrive !== 'no' ? (
         <View
-          style={styles.tileCloud}
+          style={[styles.tileCloud, choosing && canTick && styles.tileCloudLower]}
           pointerEvents="none"
-          accessibilityLabel={inDrive ? 'In Google Drive' : 'Not in Google Drive yet'}
-          testID={`take-${take.number}-${inDrive ? 'in-drive' : 'not-in-drive'}`}
+          accessibilityLabel={inDrive === 'done' ? 'In Google Drive' : 'Uploading to Google Drive'}
+          testID={`take-${take.number}-${inDrive}`}
         >
           <Ionicons
-            name={inDrive ? 'cloud-done' : 'cloud-upload-outline'}
+            name={inDrive === 'done' ? 'cloud-done' : 'cloud-upload-outline'}
             size={15}
-            color={inDrive ? colors.success : colors.textSecondary}
+            color={inDrive === 'done' ? colors.success : colors.textSecondary}
           />
         </View>
       ) : null}
-      <StarButton
-        take={take}
-        onPress={onToggleBest}
-        testID={`take-${take.number}-star`}
-        style={styles.tileStar}
-      />
+      {choosing && canTick ? (
+        <View style={[styles.tick, ticked && styles.tickOn]} pointerEvents="none">
+          {ticked ? <Ionicons name="checkmark" size={16} color={colors.text} /> : null}
+        </View>
+      ) : null}
+      {/* While choosing, the whole tile is the button; best takes keep a mark. */}
+      {!choosing ? (
+        <StarButton
+          take={take}
+          onPress={onToggleBest}
+          testID={`take-${take.number}-star`}
+          style={styles.tileStar}
+        />
+      ) : take.best ? (
+        <View style={[styles.star, styles.tileStar]} pointerEvents="none">
+          <Ionicons name="star" size={16} color={colors.pause} />
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -500,11 +685,22 @@ function TakeTile({ take, width, duration, inDrive, onPlay, onToggleBest }: Take
 interface TakePlayerProps {
   take: Take;
   reelName: string;
+  inDrive: TakeInDrive;
+  drive: UseDriveResult;
   onBack: () => void;
   onToggleBest: (take: Take) => void;
+  onUpload: () => void;
 }
 
-function TakePlayer({ take, reelName, onBack, onToggleBest }: TakePlayerProps) {
+function TakePlayer({
+  take,
+  reelName,
+  inDrive,
+  drive,
+  onBack,
+  onToggleBest,
+  onUpload,
+}: TakePlayerProps) {
   const insets = useSafeAreaInsets();
   const [failed, setFailed] = useState(false);
   const handleError = useCallback(() => setFailed(true), []);
@@ -545,13 +741,32 @@ function TakePlayer({ take, reelName, onBack, onToggleBest }: TakePlayerProps) {
           />
         )}
       </View>
-      <PrimaryButton
-        icon="images-outline"
-        label="Open in gallery"
-        onPress={handleOpenGallery}
-        testID="player-open-gallery"
-        quiet
-      />
+      <UploadStrip drive={drive} show={inDrive === 'queued'} />
+      <View style={styles.buttonRow}>
+        <PrimaryButton
+          icon="images-outline"
+          label="Gallery"
+          accessibilityLabel="Open in gallery"
+          onPress={handleOpenGallery}
+          testID="player-open-gallery"
+          quiet
+          grow
+        />
+        <PrimaryButton
+          icon={inDrive === 'done' ? 'cloud-done' : 'cloud-upload-outline'}
+          label={
+            inDrive === 'done' ? 'In Drive' : inDrive === 'queued' ? 'Added' : 'Upload'
+          }
+          accessibilityLabel={
+            inDrive === 'no' ? 'Upload this clip to Google Drive' : undefined
+          }
+          onPress={onUpload}
+          disabled={inDrive === 'queued'}
+          testID="player-upload"
+          quiet={inDrive === 'done'}
+          grow
+        />
+      </View>
     </View>
   );
 }
@@ -647,22 +862,34 @@ function PrimaryButton({
   label,
   onPress,
   testID,
+  accessibilityLabel,
   quiet = false,
+  grow = false,
+  disabled = false,
 }: {
   icon: IoniconName;
   label: string;
   onPress: () => void;
   testID: string;
+  accessibilityLabel?: string;
   quiet?: boolean;
+  /** Shares a `buttonRow` with another button. */
+  grow?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       testID={testID}
       onPress={onPress}
+      disabled={disabled}
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.primaryButton,
+        grow && styles.growButton,
         quiet && styles.quietButton,
+        disabled && styles.dimmed,
         pressed && styles.pressed,
       ]}
     >
@@ -850,6 +1077,35 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(0, 0, 0, 0.5)',
   },
+  /** Makes room for the tick. */
+  tileCloudLower: {
+    top: 40,
+  },
+  tick: {
+    position: 'absolute',
+    top: 8,
+    left: 8,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
+    borderColor: colors.text,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(0, 0, 0, 0.4)',
+  },
+  tickOn: {
+    borderColor: greenTheme.accentBright,
+    backgroundColor: greenTheme.accentBright,
+  },
+  selectAll: {
+    height: 40,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+  },
+  dimmed: {
+    opacity: 0.45,
+  },
   tileStar: {
     position: 'absolute',
     top: 0,
@@ -887,6 +1143,15 @@ const styles = StyleSheet.create({
     marginTop: spacing.sm,
     borderRadius: radii.pill,
     backgroundColor: greenTheme.accent,
+  },
+  buttonRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+  },
+  growButton: {
+    flex: 1,
+    marginHorizontal: 0,
   },
   quietButton: {
     backgroundColor: 'rgba(255, 255, 255, 0.12)',

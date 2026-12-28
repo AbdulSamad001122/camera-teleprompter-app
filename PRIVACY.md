@@ -14,10 +14,10 @@ Applies to the Android apps **Teleprompter Camera** and **Teleprompter Dev**. La
 
 Connecting Google Drive is your choice; the app works without it. If you connect it:
 
-- The app uses the `drive.file` permission. It can only see and change files and folders that it created itself, and nothing else in your Drive.
-- The takes you mark as best are uploaded from your phone directly to **your own** Google Drive, into folders named after your reels.
+- The app uses the `drive.file` permission. It can only see and change files and folders that it created itself, or a folder that you pick for it in Google's own chooser, and nothing else in your Drive.
+- Only the clips you choose to upload are sent. They go from your phone directly to **your own** Google Drive, into folders named after your reels inside the main folder you set.
 - The app reads your account's email address to show which account is connected and to keep using that account.
-- That email address, and the Drive ids of the uploaded files and folders, are stored only on your phone.
+- That email address, the name of your main folder, and the Drive ids of the uploaded files and folders are stored only on your phone.
 - The app never deletes anything in your Drive.
 
 Your Google data is used only for this upload. It is not sent to the developer or to anyone else, and it is not used for advertising or to train AI models. The app's use of information received from Google APIs adheres to the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including the Limited Use requirements. Files in your Drive are covered by Google's own privacy policy.
