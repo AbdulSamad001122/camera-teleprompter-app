@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { Alert } from 'react-native';
+import { Alert, Linking } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { EMPTY_DRIVE, type DriveState } from '../engine/drive';
@@ -63,7 +63,6 @@ const driveWith = (state: Partial<DriveState>, extra: Partial<UseDriveResult> = 
     retry: jest.fn(),
     upload: jest.fn(),
     cancelUploads: jest.fn(),
-    createMainFolder: jest.fn().mockResolvedValue('done'),
     chooseMainFolder: jest.fn().mockResolvedValue('done'),
     ...extra,
   };
@@ -316,23 +315,33 @@ it.each([
   expect(drive[action]).toHaveBeenCalledTimes(1);
 });
 
-it('changes the main folder: a new one by name, or an existing one', async () => {
+it('chooses the main folder in Google Drive, or opens Drive to make one', async () => {
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   driveWith(online);
   await open();
   await fireEvent.press(screen.getByTestId('drive-card'));
   await fireEvent.press(screen.getByTestId('drive-folder-row'));
-  await fireEvent.changeText(screen.getByTestId('drive-folder-input'), '  My   Reels ');
-  expect(screen.getByTestId('drive-path')).toHaveTextContent('My Reels › Day 4 › Take 1.mp4');
-  await fireEvent.press(screen.getByTestId('drive-folder-create'));
-  expect(drive.createMainFolder).toHaveBeenCalledWith('My Reels');
+  const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(true as never);
+  await fireEvent.press(screen.getByTestId('drive-folder-new'));
+  expect(openURL).toHaveBeenCalledWith('https://drive.google.com/drive/my-drive');
+  expect(drive.chooseMainFolder).not.toHaveBeenCalled();
+  await fireEvent.press(screen.getByTestId('drive-folder-choose'));
+  expect(drive.chooseMainFolder).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId('drive-sheet')).toBeOnTheScreen();
 
   (drive.chooseMainFolder as jest.Mock).mockResolvedValue('notAFolder');
   await fireEvent.press(screen.getByTestId('drive-folder-row'));
   await fireEvent.press(screen.getByTestId('drive-folder-choose'));
   expect(alert).toHaveBeenCalledWith('Main folder not set', expect.stringContaining('file'));
-  expect(screen.getByTestId('drive-folder-input')).toBeOnTheScreen();
+  expect(screen.getByTestId('drive-folder-choose')).toBeOnTheScreen();
+});
+
+it('asks for the newest version when the app cannot open the folder chooser', async () => {
+  driveWith({ connected: true, account: 'me@example.com' }, { canChooseFolder: false });
+  await open();
+  await fireEvent.press(screen.getByTestId('drive-card'));
+  expect(screen.getByTestId('drive-folder-old-app')).toBeOnTheScreen();
+  expect(screen.queryByTestId('drive-folder-choose')).toBeNull();
 });
 
 const openUpload = async () => {
@@ -358,8 +367,8 @@ it('walks through connecting and the main folder before the first upload', async
 
   driveWith({ connected: true, account: 'me@example.com' });
   await view.rerender(<Page />);
-  await fireEvent.press(screen.getByTestId('drive-folder-create'));
-  expect(drive.createMainFolder).toHaveBeenCalledWith('All Reels');
+  await fireEvent.press(screen.getByTestId('drive-folder-choose'));
+  expect(drive.chooseMainFolder).toHaveBeenCalledTimes(1);
 
   driveWith(online);
   await view.rerender(<Page />);

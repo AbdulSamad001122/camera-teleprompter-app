@@ -48,9 +48,7 @@ export interface UseDriveResult {
   /** Stops and forgets the uploads asked for. Nothing in Drive is removed. */
   disconnect: () => void;
   setWifiOnly: (wifiOnly: boolean) => void;
-  /** Makes the main folder in My Drive (or finds the one made before). */
-  createMainFolder: (name: string) => Promise<FolderResult>;
-  /** Lets the user choose an existing folder in Google's own chooser. */
+  /** Lets the user choose the main folder in Google's own chooser. */
   chooseMainFolder: () => Promise<FolderResult>;
   upload: (assetIds: string[]) => void;
   cancelUploads: () => void;
@@ -223,10 +221,6 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
     },
     [store, uploader],
   );
-  const createMainFolder = useCallback(
-    (name: string) => setFolderFrom(() => api.findOrCreateFolder('root', name, null)),
-    [setFolderFrom, api],
-  );
   const chooseMainFolder = useCallback(
     () =>
       setFolderFrom(async (account) => {
@@ -265,7 +259,6 @@ export function useDrive(reels: ReelsState, busy: boolean, appIsActive: boolean)
     connect,
     disconnect,
     setWifiOnly,
-    createMainFolder,
     chooseMainFolder,
     upload,
     cancelUploads,

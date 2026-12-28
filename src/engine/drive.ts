@@ -1,10 +1,7 @@
 import type { Reel, ReelsState, Take } from './reels';
 
-/** Suggested name for the main folder, which holds one folder per reel. */
-export const MAIN_FOLDER_NAME = 'All Reels';
 /** The main folder of the first version, which had no name to choose. */
 const OLD_MAIN_FOLDER_NAME = 'Teleprompter Reels';
-export const MAIN_FOLDER_MAX_LENGTH = 60;
 /** Folder for takes that belong to no reel. */
 export const NO_REEL_FOLDER = 'Not in a reel';
 const NO_REEL_KEY = 'none';

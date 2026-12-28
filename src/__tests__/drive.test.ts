@@ -207,9 +207,6 @@ describe('Drive API', () => {
     });
     expect(decodeURIComponent(found.call(0)[0])).toContain("value='o\\'k'");
     expect(decodeURIComponent(found.call(0)[0])).toContain("'root' in parents");
-    const main = setup(response(200, { files: [{ id: 'm', name: 'All Reels' }] }));
-    await main.api.findOrCreateFolder('root', 'All Reels', null);
-    expect(decodeURIComponent(main.call(0)[0])).toContain("name='All Reels'");
     const made = setup(response(200, { files: [] }), response(200, { id: 'new' }));
     await expect(made.api.findOrCreateFolder('r', 'Day 4', 'root')).resolves.toEqual({
       id: 'new',

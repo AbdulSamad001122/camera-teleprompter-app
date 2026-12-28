@@ -8,18 +8,15 @@ import {
   StyleSheet,
   Switch,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
 import {
   folderName,
-  MAIN_FOLDER_MAX_LENGTH,
-  MAIN_FOLDER_NAME,
   takeInDrive,
 } from '../engine/drive';
 import type { Reel, Take } from '../engine/reels';
-import type { FolderResult, UseDriveResult } from '../hooks/useDrive';
+import type { UseDriveResult } from '../hooks/useDrive';
 import { colors, greenTheme, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
 import { alertConnect, alertFolder, clips, describeDrive } from './driveText';
@@ -188,21 +185,21 @@ function FolderStep({
   onClose: () => void;
 }) {
   const { rootId, rootName } = drive.state;
-  const [name, setName] = useState(MAIN_FOLDER_NAME);
-  const [busy, setBusy] = useState<'create' | 'choose' | null>(null);
-  const blocked = busy !== null || drive.connecting;
-  const clean = name.trim().replace(/\s+/g, ' ');
+  const [choosing, setChoosing] = useState(false);
+  const blocked = choosing || drive.connecting;
 
-  const run = (kind: 'create' | 'choose', action: Promise<FolderResult>) => {
-    setBusy(kind);
-    void action.then((result) => {
-      setBusy(null);
+  const choose = () => {
+    setChoosing(true);
+    void drive.chooseMainFolder().then((result) => {
+      setChoosing(false);
       alertFolder(result);
       if (result === 'done') onDone();
     });
   };
-  const create = () => {
-    if (clean && !blocked) run('create', drive.createMainFolder(clean));
+  const openDrive = () => {
+    Linking.openURL('https://drive.google.com/drive/my-drive').catch(() =>
+      Alert.alert('Could not open Google Drive', 'Open the Google Drive app yourself.'),
+    );
   };
 
   return (
@@ -220,47 +217,39 @@ function FolderStep({
         />
       </View>
       <Text style={styles.body}>
-        Every reel gets its own folder inside this one, named after the reel.
-        {rootId ? ` New uploads go here; what is in “${rootName}” stays there.` : ''}
+        Pick the folder in your Google Drive where your reels go. Every reel gets its own folder
+        inside it.
+        {rootId ? ` New uploads go to the new folder; what is in “${rootName}” stays there.` : ''}
       </Text>
-
-      <Text style={styles.label}>New folder</Text>
-      <TextInput
-        testID="drive-folder-input"
-        style={styles.input}
-        value={name}
-        onChangeText={setName}
-        placeholder={MAIN_FOLDER_NAME}
-        placeholderTextColor={greenTheme.textMuted}
-        selectTextOnFocus
-        maxLength={MAIN_FOLDER_MAX_LENGTH}
-        returnKeyType="done"
-        onSubmitEditing={create}
-        selectionColor={greenTheme.accentBright}
-        accessibilityLabel="Main folder name"
-      />
-      <Path parts={[clean || MAIN_FOLDER_NAME, 'Day 4', 'Take 1.mp4']} />
-      <SheetButton
-        testID="drive-folder-create"
-        label="Create folder"
-        busy={busy === 'create'}
-        disabled={!clean || blocked}
-        onPress={create}
-      />
+      <Path parts={['Your folder', 'Day 4', 'Take 1.mp4']} />
 
       {drive.canChooseFolder ? (
         <>
-          <Text style={styles.or}>or</Text>
+          <SheetButton
+            testID="drive-folder-choose"
+            label="Choose folder in Google Drive"
+            busy={choosing}
+            disabled={blocked}
+            onPress={choose}
+          />
           <SheetButton
             quiet
-            testID="drive-folder-choose"
-            label="Choose a folder I already have"
-            busy={busy === 'choose'}
+            testID="drive-folder-new"
+            label="Make a new folder in Google Drive"
             disabled={blocked}
-            onPress={() => run('choose', drive.chooseMainFolder())}
+            onPress={openDrive}
           />
+          <Text style={styles.footnote}>
+            For a new folder, Google Drive opens: use the account above, tap + and Folder, and name
+            it. Then come back here and choose it.
+          </Text>
         </>
-      ) : null}
+      ) : (
+        <Text style={styles.body} testID="drive-folder-old-app">
+          Choosing a folder needs the newest version of the app. Install it once, then come back
+          here.
+        </Text>
+      )}
       <View style={styles.disconnect}>
         <TextButton
           testID="drive-disconnect-button"
@@ -575,21 +564,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
   },
-  label: {
-    marginBottom: spacing.sm,
-    color: greenTheme.heading,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  input: {
-    height: 52,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing.lg,
-    backgroundColor: greenTheme.control,
-    color: colors.text,
-    fontSize: 17,
-    fontWeight: '600',
-  },
   path: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -600,13 +574,6 @@ const styles = StyleSheet.create({
     marginLeft: spacing.sm,
     color: greenTheme.textSecondary,
     fontSize: 14,
-  },
-  or: {
-    marginTop: spacing.md,
-    marginBottom: spacing.xs,
-    color: greenTheme.textMuted,
-    fontSize: 13,
-    textAlign: 'center',
   },
   statusRow: {
     flexDirection: 'row',

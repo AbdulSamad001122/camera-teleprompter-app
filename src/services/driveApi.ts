@@ -147,19 +147,19 @@ export class DriveApi {
   }
 
   /**
-   * Finds the folder the app made for `tag`, or makes it. Inside a parent it
-   * may still have an older name; without one (My Drive) the name must match.
+   * Finds the folder the app made for `tag` inside `parentId` (it may still
+   * have an older name), or makes it.
    */
   async findOrCreateFolder(
     tag: string,
     name: string,
-    parentId: string | null,
+    parentId: string,
     signal?: AbortSignal,
   ): Promise<FoundFolder> {
     const quote = (text: string) => `'${text.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
     const query =
       `appProperties has { key='reel' and value=${quote(tag)} }` +
-      (parentId ? ` and ${quote(parentId)} in parents` : ` and name=${quote(name)}`) +
+      ` and ${quote(parentId)} in parents` +
       ` and mimeType='${FOLDER_TYPE}' and trashed=false`;
     const url = `${API}/files?supportsAllDrives=true&includeItemsFromAllDrives=true&pageSize=1&orderBy=createdTime&fields=files(id,name)&q=${encodeURIComponent(query)}`;
     const found = (await this.json('GET', url, undefined, signal)) as { files?: FoundFolder[] };
@@ -171,7 +171,7 @@ export class DriveApi {
         name,
         mimeType: FOLDER_TYPE,
         appProperties: { reel: tag },
-        ...(parentId ? { parents: [parentId] } : {}),
+        parents: [parentId],
       },
       signal,
     )) as { id: string };

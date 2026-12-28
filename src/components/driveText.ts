@@ -24,7 +24,7 @@ const CONNECT_MESSAGES: Record<Exclude<ConnectResult, 'connected' | 'cancelled'>
 
 const FOLDER_MESSAGES: Record<Exclude<FolderResult, 'done' | 'cancelled'>, string> = {
   nothing:
-    'No folder was chosen. If Google did not show your folders, update Google Play services, or create a new folder here.',
+    'No folder was chosen. If your new folder was not in the list, it may be in another Google account: make it in the account shown here, or tap “Use another account”. If Google showed no folders at all, update Google Play services and try again.',
   notAFolder: 'That was a file. Please choose a folder.',
   notWritable: 'You cannot add files to that folder. Please choose another one.',
   offline: OFFLINE_MESSAGE,

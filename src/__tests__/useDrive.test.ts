@@ -59,6 +59,10 @@ beforeEach(async () => {
     if (url.includes('/about')) return answer(200, { user: { emailAddress: 'me@example.com' } });
     if (init.method === 'PUT') return answer(200, { id: 'file' });
     if (url.includes('uploadType')) return answer(200, {}, { location: 'https://up' });
+    if (url.includes('/files/main?')) {
+      const mimeType = 'application/vnd.google-apps.folder';
+      return answer(200, { id: 'main', name: 'All Reel', mimeType });
+    }
     if (init.method === 'GET') return answer(200, { files: [] });
     return answer(200, { id: 'folder' });
   });
@@ -74,15 +78,16 @@ it('connects, uploads only what is asked for, and remembers it', async () => {
   });
   const putsBefore = mockFetch.mock.calls.filter(([, init]) => init.method === 'PUT').length;
   expect(putsBefore).toBe(0);
+  mockAccess.pickFolder.mockResolvedValue(['main']);
   await act(async () => {
-    await expect(result.current.createMainFolder('All Reels')).resolves.toBe('done');
+    await expect(result.current.chooseMainFolder()).resolves.toBe('done');
   });
-  expect(result.current.state).toMatchObject({ rootId: 'folder', rootName: 'All Reels' });
+  expect(result.current.state).toMatchObject({ rootId: 'main', rootName: 'All Reel' });
   expect(result.current.waitingCount).toBe(0);
   await act(async () => result.current.upload(['content://1']));
   await waitFor(() =>
     expect(result.current.state.uploads).toEqual({
-      'content://1': { fileId: 'file', root: 'folder' },
+      'content://1': { fileId: 'file', root: 'main' },
     }),
   );
   expect(result.current.waitingCount).toBe(0);
