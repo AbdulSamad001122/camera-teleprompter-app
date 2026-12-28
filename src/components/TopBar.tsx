@@ -15,19 +15,7 @@ export interface TopBarProps {
   reachedEnd: boolean;
   /** Long-press on the status chip opens the hidden scroll diagnostics. */
   onOpenDiagnostics: () => void;
-  /** The reel new takes go into, or null when none is chosen. */
-  reelName: string | null;
-  onOpenReels: () => void;
-  /**
-   * Whether the take that was just saved is marked as best, or null when
-   * there is none to mark.
-   */
-  lastTakeBest: boolean | null;
-  onToggleBest: () => void;
 }
-
-/** Makes the 34 px chips as tall to the touch as the row itself. */
-const IDLE_HIT_SLOP = { top: 5, bottom: 5, left: 2, right: 2 };
 
 type ChipTone = 'rec' | 'pause' | 'success' | 'neutral';
 
@@ -59,9 +47,8 @@ function buildChip(
 
 /**
  * Row under the script card. During a take: the live status chip (REC timer /
- * paused / saving). Between takes: the current reel, which opens My Reels,
- * and the "Best take" button for the take that was just saved. Empty areas
- * ignore touches so holding them still pauses scrolling.
+ * paused / saving). Empty between takes. Empty areas ignore touches so
+ * holding them still pauses scrolling.
  */
 export function TopBar({
   status,
@@ -70,10 +57,6 @@ export function TopBar({
   videoPaused = false,
   reachedEnd,
   onOpenDiagnostics,
-  reelName,
-  onOpenReels,
-  lastTakeBest,
-  onToggleBest,
 }: TopBarProps) {
   const elapsed = useElapsedSeconds(startedAt, status === 'recording' && !videoPaused);
   const chip = buildChip(status, elapsed, paused, reachedEnd);
@@ -119,66 +102,6 @@ export function TopBar({
             </View>
           </Pressable>
         ) : null}
-        {status === 'idle' ? (
-          <View style={styles.idleRow} pointerEvents="box-none">
-            {lastTakeBest !== null ? (
-              <Pressable
-                testID="best-take-button"
-                onPress={onToggleBest}
-                hitSlop={IDLE_HIT_SLOP}
-                accessibilityRole="button"
-                accessibilityState={{ selected: lastTakeBest }}
-                accessibilityLabel={
-                  lastTakeBest
-                    ? 'The last take is a best take. Remove the mark.'
-                    : 'Mark the last take as best'
-                }
-                style={({ pressed }) => [
-                  styles.chip,
-                  styles.idleChip,
-                  lastTakeBest ? chipToneStyles.pause.container : chipToneStyles.neutral.container,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Ionicons
-                  name={lastTakeBest ? 'star' : 'star-outline'}
-                  size={14}
-                  color={lastTakeBest ? colors.pause : colors.text}
-                  style={styles.chipIcon}
-                />
-                <Text style={[styles.chipText, { color: lastTakeBest ? colors.pause : colors.text }]}>
-                  Best take
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              testID="reel-chip"
-              onPress={onOpenReels}
-              hitSlop={IDLE_HIT_SLOP}
-              accessibilityRole="button"
-              accessibilityLabel={
-                reelName ? `Recording in ${reelName}. Open My Reels.` : 'Open My Reels'
-              }
-              style={({ pressed }) => [
-                styles.chip,
-                styles.idleChip,
-                styles.reelChip,
-                chipToneStyles.neutral.container,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Ionicons
-                name={reelName ? 'folder' : 'folder-outline'}
-                size={14}
-                color={colors.text}
-                style={styles.chipIcon}
-              />
-              <Text style={[styles.chipText, styles.reelChipText]} numberOfLines={1}>
-                {reelName ?? 'My Reels'}
-              </Text>
-            </Pressable>
-          </View>
-        ) : null}
       </View>
     </View>
   );
@@ -223,28 +146,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 11,
     borderRadius: radii.pill,
     borderWidth: 1,
-  },
-  idleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    maxWidth: '100%',
-    paddingHorizontal: 14,
-  },
-  idleChip: {
-    height: 34,
-    paddingHorizontal: 13,
-  },
-  reelChip: {
-    flexShrink: 1,
-  },
-  reelChipText: {
-    flexShrink: 1,
-    color: colors.text,
-  },
-  pressed: {
-    opacity: 0.7,
   },
   recDot: {
     width: 8,

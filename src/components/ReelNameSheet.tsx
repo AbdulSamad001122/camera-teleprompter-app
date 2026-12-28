@@ -47,7 +47,7 @@ export function ReelNameSheet({
         style={styles.input}
         value={name}
         onChangeText={setName}
-        placeholder="Reel 1, Day 4…"
+        placeholder="Day 4, Product video…"
         placeholderTextColor={greenTheme.textMuted}
         autoFocus
         selectTextOnFocus
@@ -55,10 +55,10 @@ export function ReelNameSheet({
         returnKeyType="done"
         onSubmitEditing={handleSave}
         selectionColor={greenTheme.accentBright}
-        accessibilityLabel="Reel name"
+        accessibilityLabel="Folder name"
       />
       <Text style={styles.hint} testID="reel-name-hint">
-        {taken ? 'You already have a reel with this name.' : ' '}
+        {taken ? 'You already have a folder with this name.' : ' '}
       </Text>
       <Pressable
         testID="reel-name-save"

@@ -21,6 +21,8 @@ import { FontSizeSheet } from '../components/FontSizeSheet';
 import { CenterGuide } from '../components/CenterGuide';
 import { HoldLayer } from '../components/HoldLayer';
 import { PermissionScreen } from '../components/PermissionScreen';
+import { BestTakePopup } from '../components/BestTakePopup';
+import { BestTakeButton, FolderButton } from '../components/FolderButton';
 import { ScriptDiagnosticsModal } from '../components/ScriptDiagnosticsModal';
 import { ScriptEditorModal } from '../components/ScriptEditorModal';
 import { SettingsSheet } from '../components/SettingsSheet';
@@ -52,7 +54,7 @@ import {
 import { readScrollDiagnosticsNow, updateScrollDiagnostics } from '../services/scrollDiagnostics';
 import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii, spacing } from '../theme';
-import { hapticSelection } from '../utils/haptics';
+import { hapticSelection, hapticSuccess } from '../utils/haptics';
 import { ReelsPage } from './ReelsPage';
 
 const TOAST_VISIBLE_MS = 3200;
@@ -69,8 +71,13 @@ const STAGE_TOP_GAP = 2;
  * tripod is the biggest drain on battery and the main source of heat.
  */
 export const CAMERA_IDLE_SLEEP_MS = 3 * 60 * 1000;
+/** Away from the app for this long, and the chosen folder is let go. */
+export const FOLDER_FORGET_MS = 30 * 60 * 1000;
 /** An extra remote click this soon after stopping is not "start the next take". */
 const REMOTE_STOP_GRACE_MS = 1000;
+/** After a take stopped with the remote, a hold marks it as best for this long. */
+export const BEST_ASK_MS = 5000;
+const BEST_DONE_MS = 2000;
 
 type CameraFacing = 'front' | 'back';
 
@@ -216,9 +223,16 @@ export function TeleprompterScreen() {
   // one starts as soon as that is done.
   const [nextTakeQueued, setNextTakeQueued] = useState(false);
   const reels = useReels();
-  const { addTake, setTakeBest } = reels;
+  const { addTake, setTakeBest, selectReel } = reels;
   // The take that was just saved, offered as a best take until the next one.
   const [lastTakeId, setLastTakeId] = useState<string | null>(null);
+  // "Good take? Hold the remote", and the confirmation that follows.
+  const [bestPopup, setBestPopup] = useState<{ assetId: string; phase: 'ask' | 'done' } | null>(
+    null,
+  );
+  const stoppedByRemoteRef = useRef(false);
+  // The remote was held before the take was even saved.
+  const bestWhenSavedRef = useRef(false);
   const handleSaved = useCallback(
     (result: GallerySaveResult) => {
       if (result.assetId) {
@@ -226,13 +240,29 @@ export function TeleprompterScreen() {
         void saveSettingsNow();
         addTake(result.assetId);
         setLastTakeId(result.assetId);
+        const best = bestWhenSavedRef.current;
+        if (best) {
+          setTakeBest(result.assetId, true);
+          hapticSuccess();
+        }
+        // No question when the next take is about to start.
+        if (!nextTakeQueued && (best || stoppedByRemoteRef.current)) {
+          setBestPopup({ assetId: result.assetId, phase: best ? 'done' : 'ask' });
+          // The popup says that the take was saved.
+          setToast(null);
+          return;
+        }
+        if (best) {
+          showToast('Saved to best takes', 'success');
+          return;
+        }
       }
       showToast(
         result.addedToAlbum ? `Saved to ${GALLERY_ALBUM_NAME}` : 'Saved to Gallery',
         'success',
       );
     },
-    [showToast, updateSettings, saveSettingsNow, addTake],
+    [showToast, updateSettings, saveSettingsNow, addTake, setTakeBest, nextTakeQueued],
   );
   const handleOpenLastRecording = useCallback(() => {
     void openRecordingInGallery(settings.lastRecordingId).then((opened) => {
@@ -277,9 +307,42 @@ export function TeleprompterScreen() {
 
   // Once a new take is running, the one before it is no longer on offer.
   useEffect(() => {
+    if (status !== 'recording') return;
+    stoppedByRemoteRef.current = false;
+    bestWhenSavedRef.current = false;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (status === 'recording') setLastTakeId(null);
+    setLastTakeId(null);
   }, [status]);
+  // Starting another take is an answer too; cancelling it must not ask again.
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (status === 'countdown') setBestPopup(null);
+  }, [status]);
+  useEffect(() => {
+    if (!bestPopup) return;
+    const timer = setTimeout(
+      () => setBestPopup(null),
+      bestPopup.phase === 'ask' ? BEST_ASK_MS : BEST_DONE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [bestPopup]);
+  // Coming back after a long break counts as opening the app again: the folder
+  // has to be chosen anew. A short trip (gallery, Google Drive) keeps it.
+  const leftAtRef = useRef<number | null>(null);
+  const forgetFolderRef = useRef(false);
+  useEffect(() => {
+    if (!appIsActive) {
+      leftAtRef.current ??= Date.now();
+      return;
+    }
+    const leftAt = leftAtRef.current;
+    leftAtRef.current = null;
+    if (leftAt !== null && Date.now() - leftAt >= FOLDER_FORGET_MS) forgetFolderRef.current = true;
+    // A take still being saved goes into its folder first.
+    if (!forgetFolderRef.current || status !== 'idle') return;
+    forgetFolderRef.current = false;
+    selectReel(null);
+  }, [appIsActive, status, selectReel]);
   const currentReel =
     reels.state.reels.find((reel) => reel.id === reels.state.currentReelId) ?? null;
   const lastTake = reels.state.takes.find((take) => take.assetId === lastTakeId) ?? null;
@@ -587,25 +650,47 @@ export function TeleprompterScreen() {
   // A shutter remote (or the volume buttons): press = record / stop (cancels
   // a countdown); hold = stop / resume the script, or practice when idle; keep
   // holding = throw the take away and start again; and longer still = throw it
-  // away and stop there. A short message confirms each action, since the phone
+  // away and stop there. Right after a take it stopped, a hold marks that take
+  // as best and a press only closes the question. A short message confirms each action, since the phone
   // may be out of reach.
   const remoteStopAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const anySheetOpen = scriptOpen || fontSizeOpen || settingsOpen || diagnosticsOpen || reelsOpen;
+  const shownPopup =
+    bestPopup &&
+    status === 'idle' &&
+    !nextTakeQueued &&
+    !practicing &&
+    !anySheetOpen &&
+    lastTake?.assetId === bestPopup.assetId &&
+    lastTake.best === (bestPopup.phase === 'done')
+      ? bestPopup
+      : null;
+  const askedNow = shownPopup?.phase === 'ask' ? shownPopup.assetId : null;
+  // The question on screen when the button went down is the one it answers,
+  // also when its time runs out before the hold counts.
+  const askedAtDownRef = useRef<string | null>(null);
+  const onRemoteDown = useCallback(() => {
+    askedAtDownRef.current = askedNow;
+  }, [askedNow]);
   const handleRemotePress = useCallback(() => {
     if (status === 'recording') {
       remoteStopAtRef.current = Date.now();
+      stoppedByRemoteRef.current = true;
       handleRecordPress();
     } else if (status === 'idle') {
       // Saving can finish at once; a second click just after the stop is not
       // meant as a new take.
       if (Date.now() - remoteStopAtRef.current < REMOTE_STOP_GRACE_MS) return;
-      handleRecordPress();
+      // The click answers "Good take?" with no; the next one records.
+      if (askedAtDownRef.current ?? askedNow) setBestPopup(null);
+      else handleRecordPress();
     } else if (status === 'countdown' || status === 'starting') cancel();
     else if (status === 'stopping' || status === 'saving') {
       if (Date.now() - remoteStopAtRef.current < REMOTE_STOP_GRACE_MS) return;
       setNextTakeQueued(true);
       showToast('Saving — the next take starts right after', 'info');
     }
-  }, [status, handleRecordPress, cancel, showToast]);
+  }, [status, askedNow, handleRecordPress, cancel, showToast]);
   useEffect(() => {
     if (!nextTakeQueued) return;
     if (!appIsActive) {
@@ -617,6 +702,7 @@ export function TeleprompterScreen() {
     }
   }, [nextTakeQueued, appIsActive, status, handleRecordPress]);
   const handleRemoteHold = useCallback(() => {
+    const askedTakeId = status === 'idle' ? (askedAtDownRef.current ?? askedNow) : null;
     if (status === 'recording') {
       if (holdToScroll) {
         // Stands in for holding the screen: scroll until held again.
@@ -640,6 +726,14 @@ export function TeleprompterScreen() {
         handleTogglePause();
       }
       hapticSelection();
+    } else if (askedTakeId) {
+      setTakeBest(askedTakeId, true);
+      hapticSuccess();
+      setBestPopup({ assetId: askedTakeId, phase: 'done' });
+    } else if ((status === 'stopping' || status === 'saving') && stoppedByRemoteRef.current) {
+      bestWhenSavedRef.current = true;
+      hapticSelection();
+      showToast('Saving as a best take', 'info');
     } else if (status === 'idle' && hasScript) {
       const next = !practicing;
       if (holdToScroll) setRemoteScrolling(next);
@@ -651,6 +745,8 @@ export function TeleprompterScreen() {
     }
   }, [
     status,
+    askedNow,
+    setTakeBest,
     holdToScroll,
     remoteScrolling,
     scriptPaused,
@@ -669,7 +765,6 @@ export function TeleprompterScreen() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!practicing && status === 'idle') setRemoteScrolling(false);
   }, [practicing, status]);
-  const anySheetOpen = scriptOpen || fontSizeOpen || settingsOpen || diagnosticsOpen || reelsOpen;
 
   // ------------------------------------------------------------------ camera sleep
   const [cameraSleeping, setCameraSleeping] = useState(false);
@@ -762,6 +857,7 @@ export function TeleprompterScreen() {
       settings.remoteControl &&
       appIsActive &&
       !anySheetOpen,
+    onDown: onRemoteDown,
     onPress: onRemotePress,
     onHold: onRemoteHold,
     onLongHold: onRemoteLongHold,
@@ -904,10 +1000,6 @@ export function TeleprompterScreen() {
               videoPaused={videoPaused}
               reachedEnd={reachedEnd}
               onOpenDiagnostics={openDiagnostics}
-              reelName={currentReel?.name ?? null}
-              onOpenReels={openReels}
-              lastTakeBest={lastTake ? lastTake.best : null}
-              onToggleBest={handleToggleBest}
             />
           }
         />
@@ -926,7 +1018,10 @@ export function TeleprompterScreen() {
           holdMode={settings.holdMode}
           videoPaused={videoPaused}
           reachedEnd={reachedEnd}
-          hasScript={hasScript}
+          belowRecord={<FolderButton name={currentReel?.name ?? null} onPress={openReels} />}
+          corner={
+            lastTake ? <BestTakeButton best={lastTake.best} onPress={handleToggleBest} /> : null
+          }
           recordDisabled={!appIsActive}
           onRecordPress={handleRecordPress}
           onRestartPress={handleRestartPress}
@@ -940,6 +1035,8 @@ export function TeleprompterScreen() {
           onFlipCamera={handleFlipCamera}
         />
       </View>
+
+      {shownPopup ? <BestTakePopup phase={shownPopup.phase} askMs={BEST_ASK_MS} /> : null}
 
       <Toast
         toast={toast}

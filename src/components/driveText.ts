@@ -8,7 +8,7 @@ const PROBLEMS: Record<Extract<DriveStatus, { phase: 'stopped' }>['reason'], str
   full: 'Your Google Drive is full',
   setup: 'Google setup is not finished',
   folder: 'Choose your main folder again',
-  failed: 'Some clips could not be uploaded',
+  failed: 'Some takes could not be uploaded',
 };
 
 const SETUP_MESSAGE =
@@ -33,8 +33,8 @@ const FOLDER_MESSAGES: Record<Exclude<FolderResult, 'done' | 'cancelled'>, strin
   failed: 'Something went wrong with Google Drive. Please try again.',
 };
 
-export function clips(count: number): string {
-  return `${count} ${count === 1 ? 'clip' : 'clips'}`;
+export function takeCount(count: number): string {
+  return `${count} ${count === 1 ? 'take' : 'takes'}`;
 }
 
 /** Tells the user why connecting failed; says nothing when they cancelled. */
@@ -60,7 +60,7 @@ export function describeDrive(drive: UseDriveResult): { text: string; problem: b
   const { status, waitingCount, state } = drive;
   if (!drive.supported) return { text: 'Needs the newest version of the app', problem: false };
   if (drive.connecting) return { text: 'Connecting…', problem: false };
-  if (!state.connected) return { text: 'Save your reels to your own Drive', problem: false };
+  if (!state.connected) return { text: 'Save your takes to your own Drive', problem: false };
   if (waitingCount === 0) {
     return state.rootId
       ? { text: `Main folder: ${state.rootName}`, problem: false }
@@ -68,15 +68,17 @@ export function describeDrive(drive: UseDriveResult): { text: string; problem: b
   }
   if (status.phase === 'stopped') return { text: PROBLEMS[status.reason], problem: true };
   if (status.phase === 'uploading') {
-    const percent = Math.floor(status.progress * 100);
     const more = waitingCount > 1 ? ` · ${waitingCount - 1} more` : '';
-    return { text: `Uploading ${percent}%${more}`, problem: false };
+    // Finding the folder and opening the upload comes before the first byte.
+    const text =
+      status.progress > 0 ? `Uploading ${Math.floor(status.progress * 100)}%` : 'Starting upload';
+    return { text: `${text}${more}`, problem: false };
   }
   if (status.phase === 'waiting' && status.reason === 'wifi') {
-    return { text: `${clips(waitingCount)} waiting for Wi-Fi`, problem: false };
+    return { text: `${takeCount(waitingCount)} waiting for Wi-Fi`, problem: false };
   }
   if (status.phase === 'waiting' && status.reason === 'offline') {
-    return { text: `${clips(waitingCount)} waiting for internet`, problem: false };
+    return { text: `${takeCount(waitingCount)} waiting for internet`, problem: false };
   }
-  return { text: `${clips(waitingCount)} waiting to upload`, problem: false };
+  return { text: `${takeCount(waitingCount)} waiting to upload`, problem: false };
 }

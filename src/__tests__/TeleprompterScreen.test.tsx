@@ -16,7 +16,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { STEP_REPEAT_INTERVAL_MS } from '../components/StepButton';
 import { SCRIPT_HOLD_DELAY_MS } from '../components/ScriptOverlay';
 import { computeOverlayHeight } from '../components/TeleprompterStage';
-import { CAMERA_IDLE_SLEEP_MS, TeleprompterScreen } from '../screens/TeleprompterScreen';
+import { BEST_ASK_MS, CAMERA_IDLE_SLEEP_MS, TeleprompterScreen, FOLDER_FORGET_MS } from '../screens/TeleprompterScreen';
 import { SETTINGS_STORAGE_KEY } from '../services/settingsStorage';
 
 // ---------------------------------------------------------------------------
@@ -497,9 +497,6 @@ describe('camera, mirroring and quality', () => {
 
     await expect(selectedQualityId()).resolves.toBe('1080p30');
     expect(screen.getByTestId('script-empty-state')).toBeOnTheScreen();
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Add a script, then record with a 3-second countdown',
-    );
   });
 
   it('offers only the presets the front camera supports, inside Settings', async () => {
@@ -600,9 +597,6 @@ describe('camera, mirroring and quality', () => {
       expect.arrayContaining([expect.objectContaining({ fontSize: 44 })]),
     );
     expect(screen.getByTestId('wpm-value')).toHaveTextContent(/^175/);
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to pause scrolling',
-    );
 
     // The front camera cannot do 4K, so the default 1080p preset is used.
     await expect(selectedQualityId()).resolves.toBe('1080p30');
@@ -654,9 +648,6 @@ describe('script, font size and speed', () => {
     expect(screen.queryByTestId('script-empty-state')).toBeNull();
     expect(screen.getByTestId('script-text')).toHaveTextContent(
       'Hello world from the teleprompter',
-    );
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to pause scrolling',
     );
 
     // Saving to storage is debounced.
@@ -823,9 +814,6 @@ describe('recording', () => {
     expect(screen.getByTestId('settings-button')).toBeEnabled();
     expect(screen.getByTestId('flip-camera-button')).toBeEnabled();
     expect(screen.getByTestId('script-button')).toBeEnabled();
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to pause scrolling',
-    );
     expect(Haptics.notificationAsync).toHaveBeenCalledWith('success');
   });
 
@@ -865,9 +853,6 @@ describe('recording', () => {
       'Couldn’t save the recording to your gallery.',
     );
     expect(screen.getByTestId('record-button').props.accessibilityLabel).toBe('Start recording');
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Add a script, then record with a 3-second countdown',
-    );
     expect(screen.queryByTestId('paused-badge')).toBeNull();
   });
 
@@ -1915,9 +1900,6 @@ describe('settings sheet', () => {
 
   it('in hold-to-scroll mode only scrolls while the screen is held', async () => {
     await renderMeasured({ holdMode: 'holdToScroll', pauseVideoWithScript: false });
-    expect(screen.getByTestId('control-hint')).toHaveTextContent(
-      'Hold anywhere to scroll the script',
-    );
     await pressRecordAndWaitForCountdownEnd();
 
     // Not holding: the script stays put.
@@ -3052,6 +3034,114 @@ describe('bluetooth remote', () => {
     expect(recorder.stopRecording).not.toHaveBeenCalled();
   });
 
+  describe('the "Good take?" question', () => {
+    const TAKE = 'content://media/external/video/media/7';
+    const storedTakes = async () =>
+      (
+        JSON.parse((await AsyncStorage.getItem('teleprompter.reels.v1'))!) as {
+          takes: { assetId: string; best: boolean }[];
+        }
+      ).takes;
+
+    async function takeStopped(byRemote = true): Promise<void> {
+      mockSaveToGallery.mockResolvedValue({ fileName: 'a', addedToAlbum: true, assetId: TAKE });
+      await renderWithScript();
+      await pressRecordAndWaitForCountdownEnd();
+      if (byRemote) await remoteClick(1200);
+      else await fireEvent.press(screen.getByTestId('record-button'));
+    }
+    const saved = () => act(async () => recorder.finish('/cache/take-7.mp4'));
+
+    it('a hold marks the take as best and does not start practice', async () => {
+      await takeStopped();
+      await saved();
+      expect(screen.getByTestId('best-take-popup')).toHaveTextContent(/Good take\?/);
+      await remoteHold();
+      expect(screen.getByTestId('best-take-popup')).toHaveTextContent('Saved to best takes');
+      expect(await storedTakes()).toMatchObject([{ assetId: TAKE, best: true }]);
+      expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+        'Practice script',
+      );
+      await advance(2100);
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+      // From here on a hold is practice again.
+      await remoteHold();
+      expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+        'Pause practice',
+      );
+    });
+
+    it('a click only closes it, and the next click records', async () => {
+      await takeStopped();
+      await saved();
+      await remoteClick();
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+      expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+      expect(await storedTakes()).toMatchObject([{ assetId: TAKE, best: false }]);
+      await remoteClick();
+      expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+    });
+
+    it('counts a hold that began just before the time ran out', async () => {
+      await takeStopped();
+      await saved();
+      await advance(BEST_ASK_MS - 300);
+      await remoteHold();
+      expect(await storedTakes()).toMatchObject([{ assetId: TAKE, best: true }]);
+      expect(screen.getByTestId('script-pause-button').props.accessibilityLabel).toBe(
+        'Practice script',
+      );
+    });
+
+    it('does not ask when the next take was asked for, nor after cancelling that', async () => {
+      await takeStopped();
+      await remoteClick();
+      await saved();
+      expect(screen.getByTestId('countdown-overlay')).toBeOnTheScreen();
+      expect(screen.getByTestId('toast')).toHaveTextContent(/Saved to/);
+      await remoteClick();
+      expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+    });
+
+    it('does not ask again after a take started on the screen is cancelled', async () => {
+      await takeStopped();
+      await saved();
+      await fireEvent.press(screen.getByTestId('record-button'));
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+      await remoteClick();
+      expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+    });
+
+    it('goes away after 5 seconds and leaves the take as it is', async () => {
+      await takeStopped();
+      await saved();
+      await advance(BEST_ASK_MS - 100);
+      expect(screen.getByTestId('best-take-popup')).toBeOnTheScreen();
+      await advance(200);
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+      expect(await storedTakes()).toMatchObject([{ best: false }]);
+    });
+
+    it('a hold while the take is still saving counts too', async () => {
+      await takeStopped();
+      await remoteHold();
+      expect(screen.getByTestId('toast')).toHaveTextContent('Saving as a best take');
+      await saved();
+      expect(screen.getByTestId('best-take-popup')).toHaveTextContent('Saved to best takes');
+      expect(screen.queryByTestId('countdown-overlay')).toBeNull();
+      expect(await storedTakes()).toMatchObject([{ assetId: TAKE, best: true }]);
+    });
+
+    it('is not asked when the take was stopped on the screen', async () => {
+      await takeStopped(false);
+      await saved();
+      expect(screen.queryByTestId('best-take-popup')).toBeNull();
+      expect(screen.getByTestId('toast')).toHaveTextContent(/Saved to/);
+    });
+  });
+
   it('hold when not recording starts and stops a practice scroll', async () => {
     await renderWithScript();
     await remoteHold();
@@ -3359,7 +3449,7 @@ describe('reels', () => {
 
   it('records into the chosen reel and marks the last take as best', async () => {
     await renderMainScreen();
-    expect(screen.getByTestId('reel-chip')).toHaveTextContent('My Reels');
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('Choose folder');
     expect(screen.queryByTestId('best-take-button')).toBeNull();
 
     await createReel('Day 4');
@@ -3380,6 +3470,56 @@ describe('reels', () => {
       { assetId: uri(1), reelId: reels[0]!.id, best: true },
       { assetId: uri(2), reelId: reels[0]!.id, best: false },
     ]);
+  });
+
+  it('lets go of the folder after a long time away, not after a short trip', async () => {
+    const listeners: ((next: string) => void)[] = [];
+    jest.spyOn(AppState, 'addEventListener').mockImplementation(((
+      _name: string,
+      listener: (next: string) => void,
+    ) => {
+      listeners.push(listener);
+      return { remove: jest.fn() };
+    }) as never);
+    const away = async (ms: number) => {
+      const start = Date.now();
+      await act(async () => listeners.forEach((listener) => listener('background')));
+      const now = jest.spyOn(Date, 'now').mockReturnValue(start + ms);
+      await act(async () => listeners.forEach((listener) => listener('active')));
+      now.mockRestore();
+    };
+    await renderMainScreen();
+    await createReel('Day 4');
+    await away(60_000);
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('Day 4');
+    await away(FOLDER_FORGET_MS + 1000);
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('Choose folder');
+
+    // A take cut off by leaving is still filed in its folder.
+    await createReel('Day 5');
+    mockSaveToGallery.mockResolvedValue({ fileName: 'a', addedToAlbum: true, assetId: uri(9) });
+    await pressRecordAndWaitForCountdownEnd();
+    await away(FOLDER_FORGET_MS + 1000);
+    await act(async () => recorder.finish('/cache/take-9.mp4'));
+    await waitFor(() =>
+      expect(screen.getByTestId('reel-chip')).toHaveTextContent('Choose folder'),
+    );
+    const { reels, takes } = await storedReels();
+    expect(takes).toMatchObject([{ reelId: reels.find((reel) => reel.name === 'Day 5')!.id }]);
+  });
+
+  it('opens the chosen folder from its button, and all folders from there', async () => {
+    await renderMainScreen();
+    await createReel('Day 8');
+    await fireEvent.press(screen.getByTestId('reel-chip'));
+    expect(screen.queryByTestId('new-reel-button')).toBeNull();
+    expect(screen.getByRole('header', { name: 'Day 8' })).toBeOnTheScreen();
+
+    await fireEvent.press(screen.getByTestId('reels-back-button'));
+    expect(screen.getByTestId('reel-row-Day 8')).toBeOnTheScreen();
+    expect(screen.getByTestId('new-reel-button')).toBeOnTheScreen();
+    await fireEvent.press(screen.getByTestId('reels-back-button'));
+    expect(screen.queryByTestId('reels-page')).toBeNull();
   });
 
   it('keeps a take recorded without a reel', async () => {

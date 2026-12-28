@@ -1,4 +1,4 @@
-import { formatDuration, formatWordCount } from '../utils/format';
+import { formatDay, formatDuration, formatWordCount } from '../utils/format';
 
 describe('formatDuration', () => {
   it('formats minutes and seconds', () => {
@@ -33,4 +33,13 @@ describe('formatWordCount', () => {
     expect(formatWordCount(2)).toBe('2 words');
     expect(formatWordCount(250)).toBe('250 words');
   });
+});
+
+it('names a day relative to today', () => {
+  const now = new Date(2027, 0, 1, 9).getTime();
+  expect(formatDay(new Date(2027, 0, 1, 1).getTime(), now)).toBe('Today');
+  expect(formatDay(new Date(2026, 11, 31, 23).getTime(), now)).toBe('Yesterday');
+  expect(formatDay(new Date(2026, 11, 24).getTime(), now)).toBe('24 Dec 2026');
+  expect(formatDay(new Date(2027, 0, 1).getTime(), new Date(2027, 5, 1).getTime())).toBe('1 Jan');
+  expect(formatDay(0, now)).toBe('');
 });

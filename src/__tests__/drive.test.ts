@@ -19,7 +19,9 @@ import {
 } from '../services/driveApi';
 import {
   DriveUploader,
-  UPLOAD_CHUNK_BYTES,
+  largestPiece,
+  nextPiece,
+  UPLOAD_STEP_BYTES,
   type DriveStatus,
   type TakeFile,
 } from '../services/driveUploader';
@@ -261,7 +263,7 @@ describe('Drive API', () => {
 });
 
 describe('uploading', () => {
-  const SIZE = UPLOAD_CHUNK_BYTES * 2 + 10;
+  const SIZE = 5 * 1024 * 1024 + 10;
   const take = (n: number, reelId: string | null = 'a') => ({
     assetId: `v${n}`,
     reelId,
@@ -275,7 +277,7 @@ describe('uploading', () => {
     takes,
   });
   const settle = async () => {
-    for (let i = 0; i < 60; i += 1) await Promise.resolve();
+    for (let i = 0; i < 400; i += 1) await Promise.resolve();
   };
 
   function setup(initial: Partial<DriveState> = {}) {
@@ -331,6 +333,7 @@ describe('uploading', () => {
       uploader,
       api,
       world,
+      statuses,
       get state() {
         return state;
       },
@@ -357,17 +360,20 @@ describe('uploading', () => {
     await settle();
     expect(t.api.findOrCreateFolder.mock.calls.map((call) => call.slice(0, 3))).toEqual([
       ['a', 'Day 4', 'root'],
-      ['none', 'Not in a reel', 'root'],
+      ['none', 'Not in a folder', 'root'],
     ]);
     expect(t.api.startUpload.mock.calls.map((call: unknown[]) => call.slice(0, 2))).toEqual([
       ['Take 1.mp4', 'folder-a'],
       ['Take 3.mp4', 'folder-none'],
     ]);
-    expect(t.api.uploadChunk.mock.calls.slice(0, 3).map((call) => call[1])).toEqual([
-      0,
-      UPLOAD_CHUNK_BYTES,
-      UPLOAD_CHUNK_BYTES * 2,
-    ]);
+    // Every piece starts where the one before it ended.
+    const first = t.api.uploadChunk.mock.calls.filter(([session]) => session === 'https://up/1');
+    let sent = 0;
+    for (const [, offset, bytes] of first) {
+      expect(offset).toBe(sent);
+      sent += bytes.length;
+    }
+    expect(sent).toBe(SIZE);
     expect(t.state.uploads).toEqual({
       v1: { fileId: 'file-1', root: 'root' },
       v3: { fileId: 'file-2', root: 'root' },
@@ -375,6 +381,32 @@ describe('uploading', () => {
     expect(t.status).toEqual({ phase: 'idle' });
     expect(t.state.queue).toEqual([]);
     expect(t.world.closed).toBe(2);
+  });
+
+  it('reports small, steady steps, also for a short video', async () => {
+    const t = setup();
+    t.uploader.setInput(withTakes(take(1)), false);
+    await settle();
+    const steps = t.statuses.flatMap((status) =>
+      status.phase === 'uploading' ? [status.progress] : [],
+    );
+    expect(steps.length).toBeGreaterThan(8);
+    for (let i = 1; i < steps.length; i += 1) {
+      expect(steps[i]! - steps[i - 1]!).toBeGreaterThanOrEqual(0);
+      expect(steps[i]! - steps[i - 1]!).toBeLessThan(0.12);
+    }
+    expect(steps.at(-1)).toBeGreaterThan(0.88);
+  });
+
+  it('fits the pieces to the connection and the video', () => {
+    const MB = 1024 * 1024;
+    expect(largestPiece(MB)).toBe(UPLOAD_STEP_BYTES);
+    expect(largestPiece(500 * MB)).toBe(4 * MB);
+    expect(nextPiece(MB, 100, 500 * MB)).toBe(2 * MB);
+    expect(nextPiece(4 * MB, 100, 500 * MB)).toBe(4 * MB);
+    expect(nextPiece(MB, 3000, 500 * MB)).toBe(MB);
+    expect(nextPiece(3 * UPLOAD_STEP_BYTES, 6000, 500 * MB)).toBe(UPLOAD_STEP_BYTES);
+    expect(nextPiece(UPLOAD_STEP_BYTES, 6000, 500 * MB)).toBe(UPLOAD_STEP_BYTES);
   });
 
   it('does nothing while not connected', async () => {
@@ -401,7 +433,7 @@ describe('uploading', () => {
   it('rests for a recording and carries on where Google stopped', async () => {
     const t = setup();
     t.api.uploadChunk
-      .mockResolvedValueOnce({ offset: UPLOAD_CHUNK_BYTES })
+      .mockResolvedValueOnce({ offset: UPLOAD_STEP_BYTES })
       .mockImplementationOnce((_s, _o, _b, _z, signal) => hang(signal));
     const reels = withTakes(take(1));
     t.uploader.setInput(reels, false);
@@ -412,11 +444,14 @@ describe('uploading', () => {
     expect(t.state.uploads.v1).toEqual({ session: 'https://up/1', size: SIZE });
 
     t.api.uploadChunk.mockClear();
-    t.api.uploadStatus.mockResolvedValueOnce({ offset: UPLOAD_CHUNK_BYTES });
+    t.api.uploadStatus.mockResolvedValueOnce({ offset: UPLOAD_STEP_BYTES });
+    const before = t.statuses.length;
     t.uploader.setInput(reels, false);
     await settle();
     expect(t.api.startUpload).toHaveBeenCalledTimes(1);
-    expect(t.api.uploadChunk.mock.calls[0][1]).toBe(UPLOAD_CHUNK_BYTES);
+    expect(t.api.uploadChunk.mock.calls[0][1]).toBe(UPLOAD_STEP_BYTES);
+    // Shown from where it was, not from 0%.
+    expect(t.statuses[before]).toMatchObject({ progress: UPLOAD_STEP_BYTES / SIZE });
     expect(t.state.uploads.v1).toEqual({ fileId: 'file-1', root: 'root' });
   });
 

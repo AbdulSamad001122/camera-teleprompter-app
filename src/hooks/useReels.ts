@@ -49,13 +49,16 @@ export function useReels(): UseReelsResult {
     let cancelled = false;
     void loadReels().then((loaded) => {
       if (cancelled) return;
-      latestRef.current = loaded.state;
+      // Every start begins without a folder, so a new day never lands in an
+      // old one by accident.
+      const start = selectReel(loaded.state, null);
+      latestRef.current = start;
       loadedRef.current = true;
       canSaveRef.current = loaded.canSave;
-      setState(loaded.state);
+      setState(start);
       const pending = pendingRef.current;
       pendingRef.current = [];
-      commit(pending.reduce((current, change) => change(current), loaded.state));
+      commit(pending.reduce((current, change) => change(current), start));
     });
     return () => {
       cancelled = true;

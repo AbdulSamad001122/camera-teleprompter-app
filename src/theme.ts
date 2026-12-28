@@ -57,6 +57,12 @@ export const greenTheme = {
   control: 'rgba(255, 255, 255, 0.07)',
   track: 'rgba(255, 255, 255, 0.12)',
   well: 'rgba(255, 255, 255, 0.04)',
+  /** Reel folders; the green ones are for the reel being recorded. */
+  folderBack: '#2A302D',
+  folderFront: '#1B1F1D',
+  folderPaper: '#0F1211',
+  folderBackCurrent: '#0F4424',
+  folderIcon: '#4ADE80',
   textMuted: 'rgba(255, 255, 255, 0.45)',
   textSecondary: 'rgba(255, 255, 255, 0.68)',
 } as const;

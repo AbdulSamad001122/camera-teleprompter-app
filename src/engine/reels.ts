@@ -27,7 +27,7 @@ export interface Take {
 export interface ReelsState {
   reels: Reel[];
   takes: Take[];
-  /** The reel new takes go into. */
+  /** The reel new takes go into; null again at every start of the app. */
   currentReelId: string | null;
 }
 
@@ -46,7 +46,7 @@ export function isReelNameTaken(state: ReelsState, name: string, exceptId?: stri
 
 /**
  * Suggests a name for the next reel by counting on from the newest one:
- * "Day 4" → "Day 5". Without a number to follow it starts at "Reel 1".
+ * "Day 4" → "Day 5". Without a number to follow it starts at "Day 1".
  */
 export function suggestReelName(state: ReelsState): string {
   const newest = state.reels.reduce<Reel | null>(
@@ -54,7 +54,7 @@ export function suggestReelName(state: ReelsState): string {
     null,
   );
   const match = newest ? /^(.*?)(\d{1,6})$/.exec(newest.name) : null;
-  const prefix = match ? match[1]! : 'Reel ';
+  const prefix = match ? match[1]! : 'Day ';
   let next = match ? Number(match[2]) + 1 : 1;
   while (isReelNameTaken(state, `${prefix}${next}`)) next += 1;
   return `${prefix}${next}`;

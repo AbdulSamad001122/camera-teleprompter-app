@@ -8,6 +8,7 @@ import type { HoldMode } from '../services/settingsStorage';
 import { colors, radii } from '../theme';
 import { LastRecordingButton } from './LastRecordingButton';
 import { RecordButton } from './RecordButton';
+import { FOLDER_BUTTON_HEIGHT } from './FolderButton';
 import { StepButton } from './StepButton';
 
 export interface ControlBarProps {
@@ -30,7 +31,6 @@ export interface ControlBarProps {
   /** True while the video file itself is paused along with the script. */
   videoPaused: boolean;
   reachedEnd: boolean;
-  hasScript: boolean;
   recordDisabled: boolean;
   onRecordPress: () => void;
   /**
@@ -45,6 +45,10 @@ export interface ControlBarProps {
   micPermissionMissing: boolean;
   /** Opens system settings so the user can enable the microphone. */
   onEnableMic: () => void;
+  /** Shown under the record button between takes, where a take has its hint. */
+  belowRecord?: ReactNode;
+  /** Shown between takes in the bottom-left corner, opposite Settings. */
+  corner?: ReactNode;
   /** Gallery id of the latest saved take (thumbnail button), or null. */
   lastRecordingId?: string | null;
   onOpenLastRecording?: () => void;
@@ -67,7 +71,6 @@ export function canAdjustLive(status: RecordingStatus): boolean {
 
 function hintFor(
   status: RecordingStatus,
-  hasScript: boolean,
   paused: boolean,
   scriptPaused: boolean,
   holdMode: HoldMode,
@@ -96,11 +99,7 @@ function hintFor(
     case 'saving':
       return 'Saving to your gallery…';
     default:
-      return hasScript
-        ? holdToScroll
-          ? 'Hold anywhere to scroll the script'
-          : 'Hold anywhere to pause scrolling'
-        : 'Add a script, then record with a 3-second countdown';
+      return '';
   }
 }
 
@@ -140,7 +139,7 @@ function ToolButton({ onPress, accessibilityLabel, testID, children }: ToolButto
  * - Capture row: the record button alone in the middle, flip camera on the
  *   left and the latest-recording thumbnail on the right, each centred in its
  *   half so nothing crowds the record button.
- * - A contextual hint underneath.
+ * - Underneath: a contextual hint during a take, `belowRecord` between takes.
  */
 export function ControlBar({
   wpm,
@@ -156,7 +155,6 @@ export function ControlBar({
   holdMode,
   videoPaused,
   reachedEnd,
-  hasScript,
   recordDisabled,
   onRecordPress,
   onRestartPress,
@@ -164,6 +162,8 @@ export function ControlBar({
   onOpenSettings,
   micPermissionMissing,
   onEnableMic,
+  belowRecord,
+  corner,
   lastRecordingId = null,
   onOpenLastRecording,
   onFlipCamera,
@@ -173,7 +173,7 @@ export function ControlBar({
   // The bin under the record button takes the hint's place while it shows.
   const [binShown, setBinShown] = useState(false);
   const adjustable = canAdjustLive(status);
-  const hint = hintFor(status, hasScript, paused, scriptPaused, holdMode, videoPaused, reachedEnd);
+  const hint = hintFor(status, paused, scriptPaused, holdMode, videoPaused, reachedEnd);
   const showMicNotice = micPermissionMissing && status === 'idle';
   const flipDisabled = !canFlip || !onFlipCamera;
 
@@ -338,11 +338,19 @@ export function ControlBar({
           </View>
         </View>
 
-        <View style={[styles.hintWrap, binShown && styles.hintHidden]} pointerEvents="none">
-          <Text style={styles.hintText} testID="control-hint">
-            {hint}
-          </Text>
-        </View>
+        {status === 'idle' ? (
+          <View style={styles.idleRow} pointerEvents="box-none">
+            {belowRecord}
+          </View>
+        ) : (
+          <View style={[styles.hintWrap, binShown && styles.hintHidden]} pointerEvents="none">
+            <Text style={styles.hintText} testID="control-hint">
+              {hint}
+            </Text>
+          </View>
+        )}
+
+        {status === 'idle' && corner ? <View style={styles.leftCorner}>{corner}</View> : null}
 
         {onOpenSettings ? (
           // On its own in the bottom-right corner of the screen; locked from
@@ -520,6 +528,11 @@ const styles = StyleSheet.create({
     right: 8,
     bottom: 16,
   },
+  leftCorner: {
+    position: 'absolute',
+    left: 8,
+    bottom: 16,
+  },
   settingsButton: {
     width: 44,
     height: 44,
@@ -543,11 +556,19 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.4,
   },
+  // As tall as the hint, so nothing moves when a take starts.
+  idleRow: {
+    marginTop: 8,
+    // Clear of both corners, and so exactly under the record button.
+    paddingHorizontal: 50,
+    minHeight: FOLDER_BUTTON_HEIGHT,
+    alignItems: 'center',
+  },
   hintWrap: {
     marginTop: 8,
     // Clear of the settings button in the bottom-right corner.
     paddingHorizontal: 44,
-    minHeight: 36,
+    minHeight: FOLDER_BUTTON_HEIGHT,
     alignItems: 'center',
     justifyContent: 'center',
   },

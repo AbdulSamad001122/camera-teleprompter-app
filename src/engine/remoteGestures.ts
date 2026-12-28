@@ -74,6 +74,8 @@ export function createRemoteGestureDetector(
     duplicateMs = REMOTE_DUPLICATE_MS,
     bounceMs = REMOTE_BOUNCE_MS,
     repeatLostMs = REMOTE_REPEAT_LOST_MS,
+    /** The button went down; its gesture follows. */
+    onDown = (): void => {},
   } = {},
 ): RemoteGestureDetector {
   // The key of the click that is down right now, and since when.
@@ -127,6 +129,7 @@ export function createRemoteGestureDetector(
       }
       activeKey = keyCode;
       downAt = time;
+      onDown();
       holdTimer = timers.setTimeout(() => {
         holdTimer = null;
         held = true;

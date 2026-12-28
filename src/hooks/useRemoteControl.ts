@@ -9,6 +9,8 @@ import { createRemoteGestureDetector } from '../engine/remoteGestures';
 export interface RemoteControlOptions {
   /** Catch the remote's keys only while true (otherwise they work as usual). */
   enabled: boolean;
+  /** The button went down: what is on screen now is what the user answers. */
+  onDown: () => void;
   /** One short click. */
   onPress: () => void;
   /** Button held down (fires once, while still held). */
@@ -26,15 +28,16 @@ export interface RemoteControlOptions {
  */
 export function useRemoteControl({
   enabled,
+  onDown,
   onPress,
   onHold,
   onLongHold,
   onDeleteHold,
 }: RemoteControlOptions): void {
-  const handlersRef = useRef({ onPress, onHold, onLongHold, onDeleteHold });
+  const handlersRef = useRef({ onDown, onPress, onHold, onLongHold, onDeleteHold });
   useEffect(() => {
-    handlersRef.current = { onPress, onHold, onLongHold, onDeleteHold };
-  }, [onPress, onHold, onLongHold, onDeleteHold]);
+    handlersRef.current = { onDown, onPress, onHold, onLongHold, onDeleteHold };
+  }, [onDown, onPress, onHold, onLongHold, onDeleteHold]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -50,6 +53,7 @@ export function useRemoteControl({
         clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
         now: () => Date.now(),
       },
+      { onDown: () => handlersRef.current.onDown() },
     );
     const unsubscribe = addRemoteKeyListener(detector.handle);
     setRemoteKeysEnabled(true);

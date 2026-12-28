@@ -5,7 +5,6 @@ import {
   FlatList,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   useWindowDimensions,
@@ -13,13 +12,15 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ClipPlayer, clipPlayerSupported } from '../components/ClipPlayer';
 import { DriveCard, UploadStrip } from '../components/DriveCard';
 import { isDriveReady, requestUpload, UploadSheet } from '../components/DriveSheets';
-import { alertOldApp, clips } from '../components/driveText';
+import { alertOldApp, takeCount } from '../components/driveText';
 import { IconButton } from '../components/IconButton';
 import { RecordingThumbnail } from '../components/RecordingThumbnail';
+import { ReelFolder } from '../components/ReelFolder';
+import { ReelMenuSheet } from '../components/ReelMenuSheet';
 import { ReelNameSheet } from '../components/ReelNameSheet';
+import { TakePages } from '../components/TakePages';
 import { takeInDrive, type TakeInDrive } from '../engine/drive';
 import { isReelNameTaken, suggestReelName, type Reel, type Take } from '../engine/reels';
 import type { UseDriveResult } from '../hooks/useDrive';
@@ -27,14 +28,22 @@ import type { UseReelsResult } from '../hooks/useReels';
 import { useTakeFiles, type TakeFiles } from '../hooks/useTakeFiles';
 import { openRecordingInGallery } from '../services/gallery';
 import { colors, greenTheme, radii, spacing } from '../theme';
-import { formatDuration } from '../utils/format';
+import { formatDay, formatDuration } from '../utils/format';
 import { hapticSelection } from '../utils/haptics';
 
 const COLUMNS = 3;
 const TILE_GAP = 8;
-const NO_REEL_TITLE = 'Not in a reel';
+const FOLDER_GAP = 14;
+/** Folders grow to about this width before another one fits beside them. */
+const FOLDER_WIDTH = 170;
+const NO_REEL_TITLE = 'Not in a folder';
 
 type ReelTab = 'best' | 'all';
+
+/** A folder opens on its best takes, when it has any. */
+function firstTab(takes: Take[], reelId: string | null): ReelTab {
+  return takes.some((take) => take.reelId === reelId && take.best) ? 'best' : 'all';
+}
 
 export interface ReelsPageProps {
   visible: boolean;
@@ -48,8 +57,9 @@ export interface ReelsPageProps {
 }
 
 /**
- * My Reels: the list of reels, one reel's takes (best takes first), and the
- * player. Unmounted while hidden, so it always opens on the list.
+ * My Reels: a folder for every reel, one reel's takes (best takes first), and
+ * the player. Unmounted while hidden, so it always opens on the folder chosen
+ * for new takes, or on the list when there is none.
  */
 export function ReelsPage(props: ReelsPageProps) {
   if (!props.visible) return null;
@@ -60,10 +70,17 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
   const insets = useSafeAreaInsets();
   const { state } = reels;
   // The open reel: undefined = the list, null = takes without a reel.
-  const [openReelId, setOpenReelId] = useState<string | null | undefined>(undefined);
+  const [openReelId, setOpenReelId] = useState<string | null | undefined>(
+    state.currentReelId ?? undefined,
+  );
   const [playingId, setPlayingId] = useState<string | null>(null);
-  const [naming, setNaming] = useState<'new' | 'rename' | null>(null);
-  const [tab, setTab] = useState<ReelTab>('best');
+  // The takes to swipe through, as they were listed when the player opened:
+  // removing a star there must not pull the take away.
+  const [playlist, setPlaylist] = useState<string[]>([]);
+  // Naming a new reel, or renaming the one with this id.
+  const [naming, setNaming] = useState<'new' | { id: string } | null>(null);
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [tab, setTab] = useState<ReelTab>(() => firstTab(state.takes, state.currentReelId));
   // Ids ticked for an upload; null while not choosing.
   const [selected, setSelected] = useState<string[] | null>(null);
   // What the open upload sheet is about: the whole reel, or chosen takes.
@@ -77,16 +94,38 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
     [state.takes, files],
   );
 
+  // Opened straight on a folder, its best takes may turn out to be deleted.
+  const [tabChecked, setTabChecked] = useState(false);
+  if (!tabChecked && files.size > 0) {
+    setTabChecked(true);
+    if (tab === 'best' && openReelId !== undefined) setTab(firstTab(takes, openReelId));
+  }
+
   const openReel = state.reels.find((reel) => reel.id === openReelId) ?? null;
+  const menuReel = state.reels.find((reel) => reel.id === menuId) ?? null;
+  const renaming =
+    naming && naming !== 'new' ? (state.reels.find((reel) => reel.id === naming.id) ?? null) : null;
   const playing = takes.find((take) => take.assetId === playingId) ?? null;
+  const swipeable = playlist.flatMap((id) => takes.find((take) => take.assetId === id) ?? []);
 
   const reelTakes = takes.filter((take) => take.reelId === (openReelId ?? null));
+
+  const handlePlay = (assetId: string) => {
+    const listed = tab === 'best' ? reelTakes.filter((take) => take.best) : reelTakes;
+    setPlaylist(listed.map((take) => take.assetId));
+    setPlayingId(assetId);
+  };
 
   const handleBack = () => {
     if (playing) setPlayingId(null);
     else if (selected) setSelected(null);
     else if (openReelId !== undefined) setOpenReelId(undefined);
     else onClose();
+  };
+
+  const handleOpen = (reelId: string | null) => {
+    setTab(firstTab(takes, reelId));
+    setOpenReelId(reelId);
   };
 
   const handleRecordIn = (reel: Reel) => {
@@ -129,11 +168,11 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
   const handleDelete = (reel: Reel) => {
     Alert.alert(
       `Delete “${reel.name}”?`,
-      'The reel and its best-take marks are removed from the app. The videos stay in your gallery.',
+      'The folder and its takes are removed from this app. The videos stay in your gallery.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete reel',
+          text: 'Delete folder',
           style: 'destructive',
           onPress: () => {
             setOpenReelId(undefined);
@@ -146,8 +185,8 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
 
   const handleSaveName = (name: string) => {
     setNaming(null);
-    if (naming === 'rename' && openReel) {
-      reels.renameReel(openReel.id, name);
+    if (renaming) {
+      reels.renameReel(renaming.id, name);
     } else {
       // A new reel becomes the current one: straight back to recording.
       reels.createReel(name);
@@ -176,10 +215,8 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
             takes={takes}
             drive={drive}
             onBack={onClose}
-            onOpen={(reelId) => {
-              setTab('best');
-              setOpenReelId(reelId);
-            }}
+            onOpen={handleOpen}
+            onMenu={setMenuId}
             onRecordIn={handleRecordIn}
             onNew={() => setNaming('new')}
           />
@@ -199,19 +236,19 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
             onUploadReel={handleUploadReel}
             onUploadChosen={handleUploadChosen}
             onBack={handleBack}
-            onPlay={setPlayingId}
+            onPlay={handlePlay}
             onToggleBest={handleToggleBest}
             onRecordIn={handleRecordIn}
-            onRename={() => setNaming('rename')}
-            onDelete={handleDelete}
+            onMenu={setMenuId}
           />
         )}
       </View>
 
       {playing ? (
         <TakePlayer
-          key={playing.assetId}
           take={playing}
+          takes={swipeable}
+          onShow={setPlayingId}
           reelName={state.reels.find((reel) => reel.id === playing.reelId)?.name ?? NO_REEL_TITLE}
           onBack={() => setPlayingId(null)}
           onToggleBest={handleToggleBest}
@@ -244,14 +281,36 @@ function OpenReelsPage({ reels, drive, appIsActive, onClose, onRecordIn }: Reels
         />
       ) : null}
 
+      {menuReel ? (
+        <ReelMenuSheet
+          name={menuReel.name}
+          current={menuReel.id === state.currentReelId}
+          canUpload={takes.some((take) => take.reelId === menuReel.id)}
+          onRecord={() => handleRecordIn(menuReel)}
+          onUpload={() => {
+            setMenuId(null);
+            // The upload shows inside the reel, so open it underneath.
+            if (openReelId !== menuReel.id) handleOpen(menuReel.id);
+            handleUploadReel();
+          }}
+          onRename={() => {
+            setMenuId(null);
+            setNaming({ id: menuReel.id });
+          }}
+          onDelete={() => {
+            setMenuId(null);
+            handleDelete(menuReel);
+          }}
+          onClose={() => setMenuId(null)}
+        />
+      ) : null}
+
       {naming ? (
         <ReelNameSheet
-          title={naming === 'new' ? 'New reel' : 'Rename reel'}
-          saveLabel={naming === 'new' ? 'Create and record' : 'Save name'}
-          initialName={naming === 'rename' && openReel ? openReel.name : suggestReelName(state)}
-          isTaken={(name) =>
-            isReelNameTaken(state, name, naming === 'rename' ? openReel?.id : undefined)
-          }
+          title={renaming ? 'Rename folder' : 'New folder'}
+          saveLabel={renaming ? 'Save name' : 'Create and record'}
+          initialName={renaming ? renaming.name : suggestReelName(state)}
+          isTaken={(name) => isReelNameTaken(state, name, renaming?.id)}
           onSave={handleSaveName}
           onClose={() => setNaming(null)}
         />
@@ -269,6 +328,7 @@ interface ReelListProps {
   drive: UseDriveResult;
   onBack: () => void;
   onOpen: (reelId: string | null) => void;
+  onMenu: (reelId: string) => void;
   onRecordIn: (reel: Reel) => void;
   onNew: () => void;
 }
@@ -280,112 +340,97 @@ function ReelList({
   drive,
   onBack,
   onOpen,
+  onMenu,
   onRecordIn,
   onNew,
 }: ReelListProps) {
-  const newestFirst = useMemo(() => [...reels].reverse(), [reels]);
-  const loose = takes.filter((take) => take.reelId === null);
+  const { width } = useWindowDimensions();
+  const [now] = useState(() => Date.now());
+  const takesByReel = useMemo(() => {
+    const groups = new Map<string | null, Take[]>();
+    for (const take of takes) {
+      const group = groups.get(take.reelId);
+      if (group) group.push(take);
+      else groups.set(take.reelId, [take]);
+    }
+    return groups;
+  }, [takes]);
+  // Newest first; null is the folder of takes without a reel.
+  const folders = useMemo<(Reel | null)[]>(
+    () => [...[...reels].reverse(), ...(takesByReel.has(null) ? [null] : [])],
+    [reels, takesByReel],
+  );
+  const sendingId = drive.status.phase === 'uploading' ? drive.status.assetId : null;
+  const current = reels.find((reel) => reel.id === currentReelId) ?? null;
+  const room = width - spacing.lg * 2 + FOLDER_GAP;
+  const columns = Math.max(2, Math.floor(room / (FOLDER_WIDTH + FOLDER_GAP)));
+  const folderWidth = Math.floor(room / columns) - FOLDER_GAP;
 
   return (
     <>
-      <Header title="My Reels" onBack={onBack} />
-      <ScrollView contentContainerStyle={styles.listContent}>
-        <DriveCard drive={drive} />
-        {reels.length === 0 ? (
+      <Header title="My Folders" onBack={onBack} />
+      <FlatList
+        // A FlatList cannot change its number of columns.
+        key={columns}
+        data={folders}
+        numColumns={columns}
+        keyExtractor={(reel) => reel?.id ?? 'none'}
+        style={styles.grid}
+        contentContainerStyle={styles.listContent}
+        columnWrapperStyle={styles.folderRow}
+        ListHeaderComponent={<DriveCard drive={drive} />}
+        ListEmptyComponent={
           <Empty
-            icon="albums-outline"
-            title="No reels yet"
-            body="Create one for each video, like “Reel 1” or “Day 4”. Your takes are kept in it, and you can mark the best ones."
+            icon="folder-open-outline"
+            title="No folders yet"
+            body="Make one for each day or video, like “Day 4”. Your takes are kept in it, and you can mark the best ones."
+          />
+        }
+        renderItem={({ item: reel }) => {
+          const inside = takesByReel.get(reel?.id ?? null) ?? [];
+          const places = drive.state.connected
+            ? inside.map((take) => takeInDrive(drive.state, take.assetId))
+            : null;
+          return (
+            <ReelFolder
+              testID={`reel-row-${reel?.name ?? 'none'}`}
+              name={reel?.name ?? NO_REEL_TITLE}
+              day={reel ? formatDay(reel.createdAt, now) : ''}
+              takes={inside}
+              width={folderWidth}
+              current={reel !== null && reel.id === currentReelId}
+              inDrive={places && places.filter((place) => place === 'done').length}
+              queued={places?.filter((place) => place === 'queued').length ?? 0}
+              uploading={inside.some((take) => take.assetId === sendingId)}
+              onOpen={() => onOpen(reel?.id ?? null)}
+              onRecord={reel ? () => onRecordIn(reel) : undefined}
+              onMenu={reel ? () => onMenu(reel.id) : undefined}
+            />
+          );
+        }}
+      />
+      <View style={styles.buttonRow}>
+        <PrimaryButton
+          icon="add"
+          label={current ? 'New' : 'New folder'}
+          accessibilityLabel="New folder"
+          onPress={onNew}
+          testID="new-reel-button"
+          quiet={current !== null}
+          grow={current === null}
+          beside
+        />
+        {current ? (
+          <PrimaryButton
+            icon="videocam"
+            label={`Record in ${current.name}`}
+            onPress={() => onRecordIn(current)}
+            testID="record-current-button"
+            grow
           />
         ) : null}
-        {newestFirst.map((reel) => (
-          <ReelRow
-            key={reel.id}
-            name={reel.name}
-            testID={`reel-row-${reel.name}`}
-            takes={takes.filter((take) => take.reelId === reel.id)}
-            onOpen={() => onOpen(reel.id)}
-            current={reel.id === currentReelId}
-            onRecordIn={() => onRecordIn(reel)}
-          />
-        ))}
-        {loose.length > 0 ? (
-          <ReelRow
-            name={NO_REEL_TITLE}
-            testID="reel-row-none"
-            takes={loose}
-            onOpen={() => onOpen(null)}
-          />
-        ) : null}
-      </ScrollView>
-      <PrimaryButton icon="add" label="New reel" onPress={onNew} testID="new-reel-button" />
+      </View>
     </>
-  );
-}
-
-interface ReelRowProps {
-  name: string;
-  testID: string;
-  takes: Take[];
-  onOpen: () => void;
-  current?: boolean;
-  onRecordIn?: () => void;
-}
-
-function ReelRow({ name, testID, takes, onOpen, current = false, onRecordIn }: ReelRowProps) {
-  const best = takes.filter((take) => take.best);
-  const cover = best[0] ?? takes[0];
-  const counts =
-    takes.length === 0
-      ? 'No takes yet'
-      : `${best.length} best · ${takes.length} ${takes.length === 1 ? 'take' : 'takes'}`;
-
-  return (
-    <View style={[styles.row, current && styles.rowCurrent]}>
-      <Pressable
-        testID={testID}
-        onPress={onOpen}
-        accessibilityRole="button"
-        accessibilityLabel={`Open ${name}. ${counts}.`}
-        style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
-      >
-        <View style={styles.rowCover}>
-          {cover ? (
-            <RecordingThumbnail assetId={cover.assetId} />
-          ) : (
-            <Ionicons name="folder-outline" size={22} color={greenTheme.icon} />
-          )}
-        </View>
-        <View style={styles.rowText}>
-          <Text style={styles.rowName} numberOfLines={1}>
-            {name}
-          </Text>
-          <Text style={styles.rowCounts}>{counts}</Text>
-        </View>
-      </Pressable>
-      {onRecordIn ? (
-        <Pressable
-          testID={`${testID}-record`}
-          onPress={onRecordIn}
-          hitSlop={6}
-          accessibilityRole="button"
-          accessibilityState={{ selected: current }}
-          accessibilityLabel={current ? `Recording in ${name}` : `Record in ${name}`}
-          style={({ pressed }) => [
-            styles.recordPill,
-            current && styles.recordPillCurrent,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons
-            name={current ? 'checkmark' : 'videocam'}
-            size={14}
-            color={colors.text}
-          />
-          <Text style={styles.recordPillLabel}>{current ? 'In use' : 'Record'}</Text>
-        </Pressable>
-      ) : null}
-    </View>
   );
 }
 
@@ -410,8 +455,7 @@ interface ReelDetailProps {
   onPlay: (assetId: string) => void;
   onToggleBest: (take: Take) => void;
   onRecordIn: (reel: Reel) => void;
-  onRename: () => void;
-  onDelete: (reel: Reel) => void;
+  onMenu: (reelId: string) => void;
 }
 
 function ReelDetail({
@@ -431,8 +475,7 @@ function ReelDetail({
   onPlay,
   onToggleBest,
   onRecordIn,
-  onRename,
-  onDelete,
+  onMenu,
 }: ReelDetailProps) {
   const { width } = useWindowDimensions();
   const best = takes.filter((take) => take.best);
@@ -458,7 +501,7 @@ function ReelDetail({
           selected
             ? chosen.length > 0
               ? `${chosen.length} selected`
-              : 'Choose clips'
+              : 'Choose takes'
             : (reel?.name ?? NO_REEL_TITLE)
         }
         onBack={onBack}
@@ -480,25 +523,16 @@ function ReelDetail({
               pressed && styles.pressed,
             ]}
           >
-            <Text style={styles.recordPillLabel}>{allChosen ? 'Clear' : 'Select all'}</Text>
+            <Text style={styles.selectAllLabel}>{allChosen ? 'Clear' : 'Select all'}</Text>
           </Pressable>
         ) : reel ? (
-          <>
-            <IconButton
-              name="pencil"
-              onPress={onRename}
-              accessibilityLabel="Rename reel"
-              testID="reel-rename-button"
-              style={styles.headerButton}
-            />
-            <IconButton
-              name="trash-outline"
-              onPress={() => onDelete(reel)}
-              accessibilityLabel="Delete reel"
-              testID="reel-delete-button"
-              style={styles.headerButton}
-            />
-          </>
+          <IconButton
+            name="ellipsis-horizontal"
+            onPress={() => onMenu(reel.id)}
+            accessibilityLabel={`More for ${reel.name}`}
+            testID="reel-menu-button"
+            style={styles.headerButton}
+          />
         ) : null}
       </Header>
 
@@ -529,7 +563,7 @@ function ReelDetail({
             <Empty
               icon="videocam-outline"
               title="No takes yet"
-              body="Record in this reel and every take appears here."
+              body="Record in this folder and every take appears here."
             />
           ) : (
             <Empty
@@ -556,7 +590,7 @@ function ReelDetail({
       {selected ? (
         <PrimaryButton
           icon="cloud-upload-outline"
-          label={chosen.length > 0 ? `Upload ${clips(chosen.length)}` : 'Upload'}
+          label={chosen.length > 0 ? `Upload ${takeCount(chosen.length)}` : 'Upload'}
           disabled={chosen.length === 0}
           onPress={() => onUploadChosen(chosen.map((take) => take.assetId))}
           testID="upload-selected"
@@ -684,6 +718,9 @@ function TakeTile({
 
 interface TakePlayerProps {
   take: Take;
+  /** All takes that can be swiped to, `take` among them. */
+  takes: Take[];
+  onShow: (assetId: string) => void;
   reelName: string;
   inDrive: TakeInDrive;
   drive: UseDriveResult;
@@ -694,6 +731,8 @@ interface TakePlayerProps {
 
 function TakePlayer({
   take,
+  takes,
+  onShow,
   reelName,
   inDrive,
   drive,
@@ -702,9 +741,7 @@ function TakePlayer({
   onUpload,
 }: TakePlayerProps) {
   const insets = useSafeAreaInsets();
-  const [failed, setFailed] = useState(false);
-  const handleError = useCallback(() => setFailed(true), []);
-  const canPlay = clipPlayerSupported && !failed;
+  const place = takes.findIndex((other) => other.assetId === take.assetId) + 1;
 
   const handleOpenGallery = () => {
     void openRecordingInGallery(take.assetId).then((opened) => {
@@ -724,22 +761,36 @@ function TakePlayer({
       ]}
     >
       <Header title={`${reelName} · Take ${take.number}`} onBack={onBack}>
+        {takes.length > 1 ? (
+          <Text
+            style={styles.place}
+            testID="player-place"
+            accessibilityLabel={`Take ${place} of ${takes.length} here. Swipe left or right for the others.`}
+          >
+            {place} / {takes.length}
+          </Text>
+        ) : null}
         <StarButton take={take} onPress={() => onToggleBest(take)} testID="player-star" />
       </Header>
       <View style={styles.playerStage}>
-        {canPlay ? (
-          <ClipPlayer uri={take.assetId} onError={handleError} />
-        ) : (
-          <Empty
-            icon="play-circle-outline"
-            title={failed ? 'This clip could not be played here' : 'Playing here needs the new app'}
-            body={
-              failed
-                ? 'Try opening it in your gallery.'
-                : 'Install the latest build to watch clips in the app. Until then, open it in your gallery.'
-            }
-          />
-        )}
+        <TakePages
+          takes={takes}
+          currentId={take.assetId}
+          onShow={onShow}
+          renderProblem={(failed) => (
+            <Empty
+              icon="play-circle-outline"
+              title={
+                failed ? 'This take could not be played here' : 'Playing here needs the new app'
+              }
+              body={
+                failed
+                  ? 'Try opening it in your gallery.'
+                  : 'Install the latest build to watch takes in the app. Until then, open it in your gallery.'
+              }
+            />
+          )}
+        />
       </View>
       <UploadStrip drive={drive} show={inDrive === 'queued'} />
       <View style={styles.buttonRow}>
@@ -758,7 +809,7 @@ function TakePlayer({
             inDrive === 'done' ? 'In Drive' : inDrive === 'queued' ? 'Added' : 'Upload'
           }
           accessibilityLabel={
-            inDrive === 'no' ? 'Upload this clip to Google Drive' : undefined
+            inDrive === 'no' ? 'Upload this take to Google Drive' : undefined
           }
           onPress={onUpload}
           disabled={inDrive === 'queued'}
@@ -865,6 +916,7 @@ function PrimaryButton({
   accessibilityLabel,
   quiet = false,
   grow = false,
+  beside = false,
   disabled = false,
 }: {
   icon: IoniconName;
@@ -873,8 +925,10 @@ function PrimaryButton({
   testID: string;
   accessibilityLabel?: string;
   quiet?: boolean;
-  /** Shares a `buttonRow` with another button. */
+  /** In a `buttonRow`: takes an equal share, or the room that is left. */
   grow?: boolean;
+  /** In a `buttonRow`: only as wide as its label. */
+  beside?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -887,6 +941,7 @@ function PrimaryButton({
       accessibilityState={{ disabled }}
       style={({ pressed }) => [
         styles.primaryButton,
+        beside && styles.besideButton,
         grow && styles.growButton,
         quiet && styles.quietButton,
         disabled && styles.dimmed,
@@ -894,7 +949,9 @@ function PrimaryButton({
       ]}
     >
       <Ionicons name={icon} size={18} color={colors.text} />
-      <Text style={styles.primaryLabel}>{label}</Text>
+      <Text style={styles.primaryLabel} numberOfLines={1} maxFontSizeMultiplier={1.15}>
+        {label}
+      </Text>
     </Pressable>
   );
 }
@@ -936,61 +993,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.sm,
     paddingBottom: spacing.lg,
   },
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: spacing.sm,
-    paddingRight: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: greenTheme.cardBorder,
-    backgroundColor: greenTheme.card,
+  folderRow: {
+    gap: FOLDER_GAP,
+    marginBottom: spacing.lg,
   },
-  rowCurrent: {
-    borderColor: greenTheme.accentBorder,
-  },
-  rowMain: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: spacing.sm,
-  },
-  rowCover: {
-    width: 48,
-    height: 60,
-    borderRadius: radii.sm,
-    overflow: 'hidden',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: greenTheme.iconWell,
-  },
-  rowText: {
-    flex: 1,
-    marginHorizontal: spacing.md,
-  },
-  rowName: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  rowCounts: {
-    marginTop: 3,
-    color: greenTheme.textSecondary,
-    fontSize: 13,
-  },
-  recordPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    height: 36,
-    paddingHorizontal: 12,
-    borderRadius: radii.pill,
-    backgroundColor: greenTheme.control,
-  },
-  recordPillCurrent: {
-    backgroundColor: greenTheme.accentDeep,
-  },
-  recordPillLabel: {
+  selectAllLabel: {
     color: colors.text,
     fontSize: 13,
     fontWeight: '700',
@@ -1129,6 +1136,13 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     backgroundColor: '#000000',
   },
+  place: {
+    marginHorizontal: spacing.sm,
+    color: colors.textSecondary,
+    fontSize: 14,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
   playerStage: {
     flex: 1,
     marginVertical: spacing.sm,
@@ -1141,8 +1155,12 @@ const styles = StyleSheet.create({
     height: 50,
     marginHorizontal: spacing.lg,
     marginTop: spacing.sm,
+    paddingHorizontal: spacing.lg,
     borderRadius: radii.pill,
     backgroundColor: greenTheme.accent,
+  },
+  besideButton: {
+    marginHorizontal: 0,
   },
   buttonRow: {
     flexDirection: 'row',
@@ -1157,6 +1175,7 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(255, 255, 255, 0.12)',
   },
   primaryLabel: {
+    flexShrink: 1,
     color: colors.text,
     fontSize: 15.5,
     fontWeight: '800',

@@ -46,7 +46,9 @@ it('adds a take that finishes before the saved list has been read', async () => 
   expect(result.current.state.takes).toEqual([]);
   await act(async () => release());
   await waitFor(() => expect(result.current.state.takes).toHaveLength(2));
-  expect(result.current.state.takes[1]).toMatchObject({ assetId: 'v2', reelId: 'a', number: 2 });
+  expect(result.current.state.takes[1]).toMatchObject({ assetId: 'v2', reelId: null, number: 1 });
+  // Every start begins without a chosen folder.
+  expect(result.current.state.currentReelId).toBeNull();
 });
 
 it('never writes over a list that could not be read', async () => {

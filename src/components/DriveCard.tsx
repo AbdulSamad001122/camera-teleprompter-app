@@ -6,6 +6,7 @@ import type { UseDriveResult } from '../hooks/useDrive';
 import { colors, greenTheme, radii, spacing } from '../theme';
 import { DriveSheet } from './DriveSheets';
 import { alertConnect, alertOldApp, describeDrive } from './driveText';
+import { UploadBar } from './UploadBar';
 
 /** Google Drive on the My Reels page: connect it, or see how uploads are going. */
 export function DriveCard({ drive }: { drive: UseDriveResult }) {
@@ -35,28 +36,26 @@ export function DriveCard({ drive }: { drive: UseDriveResult }) {
         accessibilityLabel={`Google Drive. ${text}.`}
         style={({ pressed }) => [styles.card, pressed && styles.pressed]}
       >
-        <View style={styles.icon}>
-          {drive.connecting ? (
-            <ActivityIndicator size="small" color={greenTheme.icon} />
-          ) : (
-            <Ionicons
-              name={problem ? 'alert-circle-outline' : 'logo-google'}
-              size={18}
-              color={problem ? colors.pause : greenTheme.icon}
-            />
-          )}
-        </View>
-        <View style={styles.texts}>
-          <Text style={styles.title}>{connected ? 'Google Drive' : 'Connect Google Drive'}</Text>
-          <Text
-            testID="drive-status"
-            style={[styles.subtitle, problem && styles.problem]}
-            numberOfLines={2}
-          >
-            {text}
-          </Text>
-        </View>
-        <Ionicons name="chevron-forward" size={18} color={greenTheme.icon} />
+        {drive.connecting ? (
+          <ActivityIndicator size="small" color={greenTheme.icon} />
+        ) : (
+          <Ionicons
+            name={problem ? 'alert-circle-outline' : 'logo-google'}
+            size={18}
+            color={problem ? colors.pause : greenTheme.icon}
+          />
+        )}
+        <Text
+          testID="drive-status"
+          style={[styles.status, problem && styles.problem]}
+          numberOfLines={1}
+        >
+          {connected || drive.connecting || !drive.supported ? text : 'Connect Google Drive'}
+        </Text>
+        <Ionicons name="chevron-forward" size={16} color={greenTheme.icon} />
+        {drive.status.phase === 'uploading' && drive.waitingCount > 0 ? (
+          <UploadBar key={drive.status.assetId} progress={drive.status.progress} />
+        ) : null}
       </Pressable>
       {open && connected ? <DriveSheet drive={drive} onClose={() => setOpen(false)} /> : null}
     </>
@@ -101,6 +100,9 @@ export function UploadStrip({ drive, show = true }: { drive: UseDriveResult; sho
           >
             <Text style={styles.stripCancelLabel}>Cancel</Text>
           </Pressable>
+          {drive.status.phase === 'uploading' ? (
+            <UploadBar key={drive.status.assetId} progress={drive.status.progress} />
+          ) : null}
         </View>
       ) : null}
       {open ? <DriveSheet drive={drive} onClose={() => setOpen(false)} /> : null}
@@ -112,34 +114,20 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: spacing.md,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.md,
+    height: 46,
+    marginBottom: spacing.lg,
+    paddingHorizontal: spacing.lg,
     borderRadius: radii.md,
+    overflow: 'hidden',
     backgroundColor: greenTheme.card,
   },
-  icon: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginRight: spacing.md,
-    backgroundColor: greenTheme.iconWell,
-  },
-  texts: {
+  status: {
     flex: 1,
-    marginRight: spacing.sm,
-  },
-  title: {
+    marginHorizontal: spacing.md,
     color: colors.text,
-    fontSize: 15,
-    fontWeight: '700',
-  },
-  subtitle: {
-    marginTop: 2,
-    color: greenTheme.textSecondary,
-    fontSize: 13,
+    fontSize: 14,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   problem: {
     color: colors.pause,
@@ -149,6 +137,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginHorizontal: spacing.lg,
     borderRadius: radii.md,
+    overflow: 'hidden',
     backgroundColor: greenTheme.card,
   },
   stripMain: {

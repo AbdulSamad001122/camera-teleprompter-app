@@ -37,10 +37,10 @@ describe('reels', () => {
   });
 
   it('suggests the next name by counting on from the newest reel', () => {
-    expect(suggestReelName(EMPTY_REELS)).toBe('Reel 1');
+    expect(suggestReelName(EMPTY_REELS)).toBe('Day 1');
     expect(suggestReelName(withDay4)).toBe('Day 5');
     const named = createReel(withDay4, 'b', 'Holiday', 2);
-    expect(suggestReelName(named)).toBe('Reel 1');
+    expect(suggestReelName(named)).toBe('Day 1');
     // "Day 5" exists already, and "Day 4" is the newest.
     const used = createReel(createReel(EMPTY_REELS, 'x', 'Day 5', 1), 'y', 'Day 4', 2);
     expect(suggestReelName(used)).toBe('Day 6');

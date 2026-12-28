@@ -16,6 +16,20 @@ export function formatDuration(totalSeconds: number): string {
   return `${minutes}:${paddedSeconds}`;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** "Today", "Yesterday", "24 Dec" or "24 Dec 2025". Empty without a date. */
+export function formatDay(time: number, now: number): string {
+  if (!(time > 0)) return '';
+  const date = new Date(time);
+  const today = new Date(now);
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  const day = `${date.getDate()} ${MONTHS[date.getMonth()]}`;
+  return date.getFullYear() === today.getFullYear() ? day : `${day} ${date.getFullYear()}`;
+}
+
 /** Pluralised word count, e.g. "1 word" / "42 words". */
 export function formatWordCount(count: number): string {
   return `${count} ${count === 1 ? 'word' : 'words'}`;

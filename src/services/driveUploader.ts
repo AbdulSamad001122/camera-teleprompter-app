@@ -13,8 +13,29 @@ import {
 import { EMPTY_REELS, type ReelsState, type Take } from '../engine/reels';
 import { DriveError, type DriveApi } from './driveApi';
 
-/** Google wants multiples of 256 KB; one piece is held in memory at a time. */
-export const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+/** Google wants pieces in multiples of this. */
+export const UPLOAD_STEP_BYTES = 256 * 1024;
+/** One piece is held in memory at a time. */
+const MAX_PIECE_BYTES = 4 * 1024 * 1024;
+const FIRST_PIECE_BYTES = 512 * 1024;
+/** The progress moves once per piece: at least this many pieces per video. */
+const MIN_PIECES = 16;
+// Well above the fixed delay of a request, which larger pieces make up for.
+const FAST_PIECE_MS = 2000;
+const SLOW_PIECE_MS = 5000;
+
+/** The largest piece for a video of this size. */
+export function largestPiece(size: number): number {
+  const steps = Math.ceil(size / MIN_PIECES / UPLOAD_STEP_BYTES);
+  return Math.min(Math.max(steps, 1) * UPLOAD_STEP_BYTES, MAX_PIECE_BYTES);
+}
+
+/** Larger pieces on a fast connection, smaller on a slow one. */
+export function nextPiece(piece: number, tookMs: number, size: number): number {
+  const wanted = tookMs < FAST_PIECE_MS ? piece * 2 : tookMs > SLOW_PIECE_MS ? piece / 2 : piece;
+  const whole = Math.floor(wanted / UPLOAD_STEP_BYTES) * UPLOAD_STEP_BYTES;
+  return Math.min(Math.max(whole, UPLOAD_STEP_BYTES), largestPiece(size));
+}
 
 export type DriveStatus =
   | { phase: 'idle' }
@@ -70,6 +91,8 @@ export class DriveUploader {
   /** Takes that failed for good, until `retry`. */
   private readonly skipped = new Set<string>();
   private checkedFolders = new Set<string>();
+  /** How far each unfinished upload got, to show while Google is asked. */
+  private readonly offsets = new Map<string, number>();
   /** Where the current run uploads to; it ends when the user changes this. */
   private account: string | null = null;
   private rootId: string | null = null;
@@ -272,12 +295,14 @@ export class DriveUploader {
       this.checkNetwork();
       const { size } = file;
       if (size <= 0) throw new DriveError('invalid', 'The video is empty.');
-      this.deps.onStatus({ phase: 'uploading', assetId, progress: 0 });
 
       let session: string | null = null;
       let offset = 0;
       const saved = this.deps.getState().uploads[assetId];
-      if (saved?.session && saved.size === size) {
+      const resumable = saved?.session !== undefined && saved.size === size;
+      const known = resumable ? (this.offsets.get(assetId) ?? 0) : 0;
+      this.deps.onStatus({ phase: 'uploading', assetId, progress: known / size });
+      if (saved?.session && resumable) {
         const resumed = await this.resume(saved.session, size, signal);
         if (resumed && 'fileId' in resumed) return this.finish(assetId, resumed.fileId);
         if (resumed) {
@@ -294,13 +319,17 @@ export class DriveUploader {
       }
 
       let stuck = 0;
+      let piece = Math.min(FIRST_PIECE_BYTES, largestPiece(size));
       for (;;) {
         this.checkNetwork();
+        this.offsets.set(assetId, offset);
         this.deps.onStatus({ phase: 'uploading', assetId, progress: offset / size });
-        const bytes = await file.read(offset, Math.min(UPLOAD_CHUNK_BYTES, size - offset));
+        const bytes = await file.read(offset, Math.min(piece, size - offset));
         if (signal.aborted) throw new Error('aborted');
         if (bytes.length === 0) throw new DriveError('invalid', 'The video could not be read.');
+        const sentAt = Date.now();
         const result = await this.deps.api.uploadChunk(session, offset, bytes, size, signal);
+        piece = nextPiece(piece, Date.now() - sentAt, size);
         if ('fileId' in result) return this.finish(assetId, result.fileId);
         stuck = result.offset > offset ? 0 : stuck + 1;
         if (stuck >= 3) throw new DriveError('retry', 'Drive is not accepting the video.');
@@ -314,6 +343,7 @@ export class DriveUploader {
         error instanceof DriveError &&
         (error.kind === 'invalid' || error.kind === 'notFound')
       ) {
+        this.offsets.delete(assetId);
         this.update((state) => setSession(state, assetId, null));
       }
       throw error;
@@ -336,6 +366,7 @@ export class DriveUploader {
   private finish(assetId: string, fileId: string): void {
     // No longer the current take: leaving the queue must not abort the run.
     this.currentId = null;
+    this.offsets.delete(assetId);
     this.update((state) => finishUpload(state, assetId, fileId));
   }
 }

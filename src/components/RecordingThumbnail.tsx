@@ -6,7 +6,13 @@ import { isContentUri } from '../services/gallery';
 import { greenTheme } from '../theme';
 
 /** A frame of a saved take, filling its parent; an icon when there is none. */
-export function RecordingThumbnail({ assetId }: { assetId: string }) {
+export function RecordingThumbnail({
+  assetId,
+  fit = 'cover',
+}: {
+  assetId: string;
+  fit?: 'cover' | 'contain';
+}) {
   const [failedId, setFailedId] = useState<string | null>(null);
   if (!isContentUri(assetId) || failedId === assetId) {
     return <Ionicons name="videocam-outline" size={22} color={greenTheme.icon} />;
@@ -15,7 +21,7 @@ export function RecordingThumbnail({ assetId }: { assetId: string }) {
     <Image
       source={{ uri: assetId }}
       style={StyleSheet.absoluteFill}
-      resizeMode="cover"
+      resizeMode={fit}
       onError={() => setFailedId(assetId)}
     />
   );

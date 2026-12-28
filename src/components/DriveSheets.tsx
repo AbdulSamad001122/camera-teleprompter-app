@@ -19,7 +19,7 @@ import type { Reel, Take } from '../engine/reels';
 import type { UseDriveResult } from '../hooks/useDrive';
 import { colors, greenTheme, radii, spacing } from '../theme';
 import { hapticSelection } from '../utils/haptics';
-import { alertConnect, alertFolder, clips, describeDrive } from './driveText';
+import { alertConnect, alertFolder, takeCount, describeDrive } from './driveText';
 import { Sheet } from './Sheet';
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
@@ -87,7 +87,7 @@ export function DriveSheet({ drive, onClose }: { drive: UseDriveResult; onClose:
           testID="drive-folder-row"
           icon="folder-outline"
           title={state.rootName}
-          detail="Main folder · each reel gets its own folder inside"
+          detail="Main folder · your folders are made inside it"
           action="Change"
           onPress={() => setChangingFolder(true)}
         />
@@ -160,7 +160,7 @@ function SetupSheet({
       ) : (
         <>
           <Text style={styles.body}>
-            Sign in with your Google account to save clips to your own Drive. Nothing uploads until
+            Sign in with your Google account to save takes to your own Drive. Nothing uploads until
             you ask for it, and the app cannot see your other files.
           </Text>
           <SheetButton
@@ -217,11 +217,10 @@ function FolderStep({
         />
       </View>
       <Text style={styles.body}>
-        Pick the folder in your Google Drive where your reels go. Every reel gets its own folder
-        inside it.
+        Pick a main folder in your Google Drive. Your folders, like “Day 4”, are made inside it.
         {rootId ? ` New uploads go to the new folder; what is in “${rootName}” stays there.` : ''}
       </Text>
-      <Path parts={['Your folder', 'Day 4', 'Take 1.mp4']} />
+      <Path parts={['Main folder', 'Day 4', 'Take 1.mp4']} />
 
       {drive.canChooseFolder ? (
         <>
@@ -303,7 +302,7 @@ export function UploadSheet({
   return (
     <Sheet
       visible
-      title={chosen ? `Upload ${clips(takes.length)}` : 'Upload to Drive'}
+      title={chosen ? `Upload ${takeCount(takes.length)}` : 'Upload to Drive'}
       onClose={onClose}
       testID="upload-sheet"
       sheetStyle={styles.sheet}
@@ -316,7 +315,7 @@ export function UploadSheet({
           <UploadRow
             testID="upload-all"
             icon="albums-outline"
-            title={reel ? 'Whole reel' : 'All takes'}
+            title={reel ? 'Whole folder' : 'All takes'}
             none="No takes yet"
             takes={takes}
             drive={drive}
@@ -334,7 +333,7 @@ export function UploadSheet({
           <Row
             testID="upload-choose"
             icon="checkmark-circle-outline"
-            title="Choose clips"
+            title="Choose takes"
             detail="Tap the ones you want"
             onPress={onChoose}
           />
@@ -380,8 +379,8 @@ function UploadRow({
   if (fresh.length > 0) {
     const detail =
       done.length > 0
-        ? `${clips(fresh.length)} · ${done.length} already in Drive`
-        : clips(fresh.length);
+        ? `${takeCount(fresh.length)} · ${done.length} already in Drive`
+        : takeCount(fresh.length);
     return <Row {...row} detail={detail} onPress={() => onStart(fresh)} />;
   }
   if (done.length < takes.length) return <Row {...row} detail={describeDrive(drive).text} />;
@@ -407,11 +406,11 @@ export function requestUpload(drive: UseDriveResult, takes: Take[], onStarted: (
     return;
   }
   Alert.alert(
-    again === 1 ? '1 clip is already in Drive' : `${again} clips are already in Drive`,
+    again === 1 ? '1 take is already in Drive' : `${again} takes are already in Drive`,
     'Upload again only if you deleted it in Google Drive. Otherwise you get a second copy.',
     [
       { text: 'Cancel', style: 'cancel' },
-      ...(fresh.length > 0 ? [{ text: 'Only new clips', onPress: () => start(fresh) }] : []),
+      ...(fresh.length > 0 ? [{ text: 'Only new takes', onPress: () => start(fresh) }] : []),
       { text: 'Upload again', onPress: () => start(wanted) },
     ],
   );

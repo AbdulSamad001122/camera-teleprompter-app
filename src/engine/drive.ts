@@ -3,7 +3,7 @@ import type { Reel, ReelsState, Take } from './reels';
 /** The main folder of the first version, which had no name to choose. */
 const OLD_MAIN_FOLDER_NAME = 'Teleprompter Reels';
 /** Folder for takes that belong to no reel. */
-export const NO_REEL_FOLDER = 'Not in a reel';
+export const NO_REEL_FOLDER = 'Not in a folder';
 const NO_REEL_KEY = 'none';
 
 export interface DriveFolder {
