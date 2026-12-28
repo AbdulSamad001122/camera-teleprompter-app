@@ -210,6 +210,10 @@ Done once by the owner of the app, for free. People who use the app only tap **C
 
 1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Google Drive API**.
 2. Open **Google Auth Platform**, fill in the app name and support email, and choose the audience **External**.
+   Under **Branding**, also add the authorized domain `github.com` and these links, or **Publish app** stays greyed out:
+   - Home page: `https://github.com/AbdulSamad001122/camera-teleprompter-app`
+   - Privacy policy: `https://github.com/AbdulSamad001122/camera-teleprompter-app/blob/main/PRIVACY.md`
+   - Terms of service: `https://github.com/AbdulSamad001122/camera-teleprompter-app/blob/main/TERMS.md`
 3. Under **Data Access**, add the scope `https://www.googleapis.com/auth/drive.file`.
 4. Under **Audience**, press **Publish app** so the status is **In production**. In "Testing", only listed people can connect and they are signed out after 7 days.
 5. Under **Clients**, create two clients of type **Android**, both with the SHA-1 below:
