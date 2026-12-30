@@ -94,7 +94,7 @@ For a local release APK without EAS or GitHub: `npx expo prebuild --platform and
 | Flip camera button | Switches front/back. Also works while recording, if the other camera supports the chosen quality. If the saved quality is not supported by the new camera, the default 1080p/30 is used until it is available again. |
 | Script button | Opens the editor. Word count is shown; save keeps the script on the overlay, clear empties it. |
 | `Aa` button | Opens the font size sheet (22–60 pt). |
-| Folder button (under the record button) | Opens My Folders: create, choose, rename and delete folders, watch, upload and delete takes. Shows the folder that new takes go into, or “Choose folder”. Hidden during a take. |
+| Folder button (under the record button) | Opens My Folders: create, choose, rename and delete folders, watch, upload and delete takes. Shows the folder that new takes go into, or “Choose folder”. The ✕ on it lets go of the folder, so new takes go into none. Hidden during a take. |
 | Star button, `Best` (bottom left) | Appears after a take is saved, until the next one starts. Tap to mark or unmark that take. |
 | Speed slider (WPM) | Sets reading pace from 60 to 240 WPM in 5 WPM steps. |
 | Overlay handle | Drag up/down to move the script near the lens while idle. Disabled during a take. |

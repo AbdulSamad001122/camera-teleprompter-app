@@ -474,6 +474,12 @@ export function TeleprompterScreen() {
     [showToast],
   );
 
+  const handleClearFolder = useCallback(() => {
+    selectReel(null);
+    hapticSelection();
+    showToast('No folder: new takes go into “Not in a folder”', 'info');
+  }, [selectReel, showToast]);
+
   // ------------------------------------------------------------------ handlers
   // −/+ steps read the newest value (a held button repeats faster than a
   // render can be relied on); the debounce saves them, and the release of
@@ -1027,7 +1033,13 @@ export function TeleprompterScreen() {
           holdMode={settings.holdMode}
           videoPaused={videoPaused}
           reachedEnd={reachedEnd}
-          belowRecord={<FolderButton name={currentReel?.name ?? null} onPress={openReels} />}
+          belowRecord={
+            <FolderButton
+              name={currentReel?.name ?? null}
+              onPress={openReels}
+              onClear={handleClearFolder}
+            />
+          }
           corner={
             lastTake ? <BestTakeButton best={lastTake.best} onPress={handleToggleBest} /> : null
           }

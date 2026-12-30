@@ -3472,6 +3472,25 @@ describe('reels', () => {
     ]);
   });
 
+  it('lets go of the folder with the cross, and records without one', async () => {
+    await renderMainScreen();
+    expect(screen.queryByTestId('reel-chip-clear')).toBeNull();
+    await createReel('Day 4');
+    await recordTake(1);
+    await fireEvent.press(screen.getByTestId('reel-chip-clear'));
+    expect(screen.getByTestId('reel-chip')).toHaveTextContent('Choose folder');
+    expect(screen.queryByTestId('reel-chip-clear')).toBeNull();
+    expect(screen.queryByTestId('reels-page')).toBeNull();
+    await recordTake(2);
+    // The folder and what is in it stay.
+    const { reels, takes } = await storedReels();
+    expect(reels).toMatchObject([{ name: 'Day 4' }]);
+    expect(takes).toMatchObject([
+      { assetId: uri(1), reelId: reels[0]!.id },
+      { assetId: uri(2), reelId: null },
+    ]);
+  });
+
   it('lets go of the folder after a long time away, not after a short trip', async () => {
     const listeners: ((next: string) => void)[] = [];
     jest.spyOn(AppState, 'addEventListener').mockImplementation(((
