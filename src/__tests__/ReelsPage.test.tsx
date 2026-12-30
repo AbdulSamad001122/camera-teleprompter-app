@@ -622,9 +622,7 @@ it('deletes the ticked takes, also one that is waiting to upload', async () => {
   await open();
   await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
   await fireEvent.press(screen.getByTestId('reel-tab-all'));
-  await fireEvent.press(screen.getByTestId('select-takes'));
-  expect(screen.getByTestId('delete-selected')).toBeDisabled();
-  await fireEvent.press(screen.getByTestId('take-1'));
+  await fireEvent(screen.getByTestId('take-1'), 'longPress');
   expect(screen.getByTestId('upload-selected')).toBeDisabled();
   await fireEvent.press(screen.getByTestId('take-3'));
   expect(screen.getByText('Upload 1')).toBeOnTheScreen();
@@ -637,11 +635,11 @@ it('deletes the ticked takes, also one that is waiting to upload', async () => {
 it('deletes all takes of the folder, and only of that folder', async () => {
   await open([take(1), take(2), take(3, { reelId: 'b' })]);
   await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
-  await fireEvent.press(screen.getByTestId('select-takes'));
+  await fireEvent(screen.getByTestId('take-1'), 'longPress');
   await fireEvent.press(screen.getByTestId('select-all'));
   await fireEvent.press(screen.getByTestId('delete-selected'));
   expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(2), uri(1)]);
-  expect(screen.queryByTestId('select-takes')).toBeNull();
+  expect(screen.getByText('No takes yet')).toBeOnTheScreen();
   expect(await savedTakes()).toEqual([3]);
 });
 
@@ -675,4 +673,22 @@ it('asks by itself on older phones, which do not', async () => {
   expect(title).toBe('Delete 1 take?');
   await act(async () => buttons!.find((button) => button.style === 'destructive')!.onPress!());
   expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(2)]);
+});
+
+/** A real finger: down, held past the long press, then up. */
+async function hold(testID: string) {
+  const touch = { persist: () => {}, nativeEvent: { pageX: 5, pageY: 5, touches: [], timestamp: 0 } };
+  await fireEvent(screen.getByTestId(testID), 'responderGrant', touch);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 650)));
+  await fireEvent(screen.getByTestId(testID), 'responderRelease', touch);
+}
+
+it('ticks a take by holding it, also while choosing', async () => {
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  await hold('take-1');
+  expect(screen.getByText('1 selected')).toBeOnTheScreen();
+  await hold('take-2');
+  expect(screen.getByText('2 selected')).toBeOnTheScreen();
 });

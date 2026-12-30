@@ -567,31 +567,15 @@ function ReelDetail({
           >
             <Text style={styles.selectAllLabel}>{allChosen ? 'Clear' : 'Select all'}</Text>
           </Pressable>
-        ) : (
-          <>
-            {takes.length > 0 ? (
-              <Pressable
-                testID="select-takes"
-                onPress={() => onSelect([])}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Select takes to upload or delete"
-                style={({ pressed }) => [styles.selectAll, pressed && styles.pressed]}
-              >
-                <Text style={styles.selectAllLabel}>Select</Text>
-              </Pressable>
-            ) : null}
-            {reel ? (
-              <IconButton
-                name="ellipsis-horizontal"
-                onPress={() => onMenu(reel.id)}
-                accessibilityLabel={`More for ${reel.name}`}
-                testID="reel-menu-button"
-                style={styles.headerButton}
-              />
-            ) : null}
-          </>
-        )}
+        ) : reel ? (
+          <IconButton
+            name="ellipsis-horizontal"
+            onPress={() => onMenu(reel.id)}
+            accessibilityLabel={`More for ${reel.name}`}
+            testID="reel-menu-button"
+            style={styles.headerButton}
+          />
+        ) : null}
       </Header>
 
       <View style={styles.tabs}>
@@ -726,7 +710,9 @@ function TakeTile({
       <Pressable
         testID={`take-${take.number}`}
         onPress={choosing ? onTick : onPlay}
-        onLongPress={choosing ? undefined : onTick}
+        // Also set while choosing: without it, lifting the finger after the hold
+        // that started choosing would count as a tap and untick the take.
+        onLongPress={onTick}
         accessibilityRole={choosing ? 'checkbox' : 'button'}
         accessibilityState={choosing ? { checked: ticked } : undefined}
         accessibilityLabel={choosing ? `Take ${take.number}` : `Play take ${take.number}`}
