@@ -27,7 +27,7 @@ Your Google data is used only for this upload. It is not sent to the developer o
 - **Stop uploading:** My Folders → Google Drive → Disconnect.
 - **Remove the app's access:** your Google Account → Security → Your connections to third-party apps and services.
 - **Delete uploaded videos:** delete them in Google Drive.
-- **Delete what the app stored on the phone:** clear the app's data or uninstall it. Videos in your gallery stay until you delete them.
+- **Delete what the app stored on the phone:** clear the app's data or uninstall it. Videos in your gallery stay until you delete them, there or in the app's folders.
 
 ## Contact
 

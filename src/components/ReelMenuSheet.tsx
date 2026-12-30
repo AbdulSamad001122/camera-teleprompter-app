@@ -9,9 +9,7 @@ export interface ReelMenuSheetProps {
   name: string;
   /** New takes already go into this reel. */
   current: boolean;
-  canUpload: boolean;
   onRecord: () => void;
-  onUpload: () => void;
   onRename: () => void;
   onDelete: () => void;
   onClose: () => void;
@@ -21,9 +19,7 @@ export interface ReelMenuSheetProps {
 export function ReelMenuSheet({
   name,
   current,
-  canUpload,
   onRecord,
-  onUpload,
   onRename,
   onDelete,
   onClose,
@@ -36,14 +32,6 @@ export function ReelMenuSheet({
         onPress={onRecord}
         testID="reel-menu-record"
       />
-      {canUpload ? (
-        <Item
-          icon="cloud-upload-outline"
-          label="Upload to Google Drive"
-          onPress={onUpload}
-          testID="reel-menu-upload"
-        />
-      ) : null}
       <Item icon="pencil" label="Rename" onPress={onRename} testID="reel-rename-button" />
       <Item
         icon="trash-outline"

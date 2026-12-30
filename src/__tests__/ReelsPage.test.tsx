@@ -11,10 +11,16 @@ import { REELS_STORAGE_KEY } from '../services/reelsStorage';
 
 const mockCheck = jest.fn();
 const mockOpenInGallery = jest.fn();
+const mockDeleteRecordings = jest.fn();
+let mockSystemAsks = true;
 jest.mock('../services/gallery', () => ({
   isContentUri: () => true,
   openRecordingInGallery: (...args: unknown[]) => mockOpenInGallery(...args),
   checkRecording: (...args: unknown[]) => mockCheck(...args),
+  deleteRecordings: (...args: unknown[]) => mockDeleteRecordings(...args),
+  get systemAsksBeforeDeleting() {
+    return mockSystemAsks;
+  },
 }));
 
 let mockStatusListener: ((event: { status: string }) => void) | null = null;
@@ -46,6 +52,7 @@ jest.mock('expo-video', () => {
 
 const onClose = jest.fn();
 const onRecordIn = jest.fn();
+const onTakesDeleted = jest.fn();
 const uri = (n: number) => `content://media/external/video/media/${n}`;
 
 let drive: UseDriveResult;
@@ -84,6 +91,7 @@ function Page({ appIsActive = true, visible = true }: { appIsActive?: boolean; v
         appIsActive={appIsActive}
         onClose={onClose}
         onRecordIn={onRecordIn}
+        onTakesDeleted={onTakesDeleted}
       />
     </SafeAreaProvider>
   );
@@ -125,6 +133,8 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   mockCheck.mockResolvedValue({ missing: false, duration: 42 });
   mockOpenInGallery.mockResolvedValue(true);
+  mockSystemAsks = true;
+  mockDeleteRecordings.mockImplementation(async (ids: string[]) => ({ deleted: ids, failed: false }));
 });
 
 it('lists the reels with their counts and opens one on its best takes', async () => {
@@ -154,7 +164,7 @@ it('plays a take, and goes back one step at a time', async () => {
   await fireEvent.press(screen.getByTestId('take-2'));
   expect(screen.getByTestId('clip-player')).toBeOnTheScreen();
   expect(mockPlay).toHaveBeenCalledWith({ uri: uri(2) });
-  expect(screen.getByText('Day 4 · Take 2')).toBeOnTheScreen();
+  expect(screen.getByText('Take 2 · Day 4')).toBeOnTheScreen();
 
   await fireEvent.press(screen.getByTestId('player-open-gallery'));
   expect(mockOpenInGallery).toHaveBeenCalledWith(uri(2));
@@ -194,7 +204,7 @@ it('swipes to the other takes, and keeps one there when its star is removed', as
     });
   };
   await swipeTo(1);
-  expect(screen.getByText('Day 4 · Take 1')).toBeOnTheScreen();
+  expect(screen.getByText('Take 1 · Day 4')).toBeOnTheScreen();
   expect(screen.getAllByTestId('clip-player')).toHaveLength(1);
   expect(mockPlay).toHaveBeenLastCalledWith({ uri: uri(1) });
 
@@ -203,7 +213,7 @@ it('swipes to the other takes, and keeps one there when its star is removed', as
   await fireEvent.press(screen.getByTestId('player-open-gallery'));
   expect(mockOpenInGallery).toHaveBeenLastCalledWith(uri(1));
   await swipeTo(0);
-  expect(screen.getByText('Day 4 · Take 2')).toBeOnTheScreen();
+  expect(screen.getByText('Take 2 · Day 4')).toBeOnTheScreen();
 });
 
 it('offers the gallery when a clip cannot be played', async () => {
@@ -272,18 +282,14 @@ it('tells waiting takes from the ones being sent on the folder', async () => {
   expect(screen.getByTestId('reel-row-Day 4-drive')).toHaveTextContent('2 uploading');
 });
 
-it('shows on the folder what is in Google Drive, and uploads from its menu', async () => {
+it('shows on the folder what is in Google Drive, and offers no upload in its menu', async () => {
   driveWith({ ...online, uploads: { [uri(1)]: { fileId: 'f' } } });
   await open();
   expect(screen.getByLabelText('Day 4, 3 takes, 1 best, 1/3 in Drive')).toBeOnTheScreen();
   expect(screen.getByTestId('reel-row-Day 4-drive')).toHaveTextContent('1/3 in Drive');
   await fireEvent.press(screen.getByTestId('reel-row-Day 4-menu'));
-  await fireEvent.press(screen.getByTestId('reel-menu-upload'));
-  await fireEvent.press(screen.getByTestId('upload-all'));
-  expect(drive.upload).toHaveBeenCalledWith([uri(2), uri(3)]);
-  await pressBack();
-  await fireEvent.press(screen.getByTestId('reel-row-Day 5-menu'));
-  expect(screen.queryByTestId('reel-menu-upload')).toBeNull();
+  expect(screen.getByTestId('reel-rename-button')).toBeOnTheScreen();
+  expect(screen.queryByText(/Upload/)).toBeNull();
 });
 
 it('renames a reel, and deletes it only after asking', async () => {
@@ -486,7 +492,7 @@ it('uploads the clips that are ticked', async () => {
   await fireEvent.press(screen.getByTestId('take-4'));
   await fireEvent.press(screen.getByTestId('take-1'));
   expect(screen.getByText('2 selected')).toBeOnTheScreen();
-  await fireEvent.press(screen.getByText('Upload 2 takes'));
+  await fireEvent.press(screen.getByText('Upload 2'));
   expect(drive.upload).toHaveBeenCalledWith([uri(1), uri(4)]);
   expect(screen.queryByTestId('upload-selected')).toBeNull();
 });
@@ -586,4 +592,87 @@ it('shows an upload in the reel, and can cancel it', async () => {
   expect(screen.getByTestId('upload-bar')).toBeOnTheScreen();
   await fireEvent.press(screen.getByTestId('upload-strip-cancel'));
   expect(drive.cancelUploads).toHaveBeenCalled();
+});
+
+const savedTakes = async () =>
+  JSON.parse((await AsyncStorage.getItem(REELS_STORAGE_KEY))!).takes.map(
+    (saved: { number: number }) => saved.number,
+  );
+
+it('deletes the take in the player and goes on with the next one', async () => {
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  await fireEvent.press(screen.getByTestId('take-2'));
+  await fireEvent.press(screen.getByTestId('player-delete'));
+  expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(2)]);
+  expect(onTakesDeleted).toHaveBeenCalledWith([uri(2)]);
+  expect(screen.getByText('Take 1 · Day 4')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('player-delete'));
+  // Nothing after it, so the one before.
+  expect(screen.getByText('Take 3 · Day 4')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByTestId('player-delete'));
+  expect(screen.queryByTestId('take-player')).toBeNull();
+  expect(screen.getByText('No takes yet')).toBeOnTheScreen();
+  expect(await savedTakes()).toEqual([]);
+});
+
+it('deletes the ticked takes, also one that is waiting to upload', async () => {
+  driveWith({ ...online, queue: [uri(1)] }, { waitingCount: 1 });
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('reel-tab-all'));
+  await fireEvent.press(screen.getByTestId('select-takes'));
+  expect(screen.getByTestId('delete-selected')).toBeDisabled();
+  await fireEvent.press(screen.getByTestId('take-1'));
+  expect(screen.getByTestId('upload-selected')).toBeDisabled();
+  await fireEvent.press(screen.getByTestId('take-3'));
+  expect(screen.getByText('Upload 1')).toBeOnTheScreen();
+  await fireEvent.press(screen.getByText('Delete 2'));
+  expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(3), uri(1)]);
+  expect(screen.queryByTestId('delete-selected')).toBeNull();
+  expect(await savedTakes()).toEqual([2]);
+});
+
+it('deletes all takes of the folder, and only of that folder', async () => {
+  await open([take(1), take(2), take(3, { reelId: 'b' })]);
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('select-takes'));
+  await fireEvent.press(screen.getByTestId('select-all'));
+  await fireEvent.press(screen.getByTestId('delete-selected'));
+  expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(2), uri(1)]);
+  expect(screen.queryByTestId('select-takes')).toBeNull();
+  expect(await savedTakes()).toEqual([3]);
+});
+
+it('keeps the takes when the phone is told not to delete them, and says when it failed', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  mockDeleteRecordings.mockResolvedValueOnce({ deleted: [], failed: false });
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent(screen.getByTestId('take-2'), 'longPress');
+  await fireEvent.press(screen.getByTestId('delete-selected'));
+  // Still choosing, with the same take ticked.
+  expect(screen.getByText('1 selected')).toBeOnTheScreen();
+  expect(alert).not.toHaveBeenCalled();
+  expect(onTakesDeleted).not.toHaveBeenCalled();
+
+  mockDeleteRecordings.mockResolvedValueOnce({ deleted: [], failed: true });
+  await fireEvent.press(screen.getByTestId('delete-selected'));
+  expect(alert).toHaveBeenCalledWith('Could not delete', expect.any(String));
+  expect(screen.getByTestId('take-2')).toBeOnTheScreen();
+});
+
+it('asks by itself on older phones, which do not', async () => {
+  mockSystemAsks = false;
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  await open();
+  await fireEvent.press(screen.getByTestId('reel-row-Day 4'));
+  await fireEvent.press(screen.getByTestId('take-2'));
+  await fireEvent.press(screen.getByTestId('player-delete'));
+  expect(mockDeleteRecordings).not.toHaveBeenCalled();
+  const [title, , buttons] = alert.mock.calls.at(-1)!;
+  expect(title).toBe('Delete 1 take?');
+  await act(async () => buttons!.find((button) => button.style === 'destructive')!.onPress!());
+  expect(mockDeleteRecordings).toHaveBeenCalledWith([uri(2)]);
 });

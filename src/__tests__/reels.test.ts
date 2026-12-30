@@ -4,6 +4,7 @@ import {
   addTake,
   createReel,
   deleteReel,
+  deleteTakes,
   EMPTY_REELS,
   isReelNameTaken,
   renameReel,
@@ -67,6 +68,19 @@ describe('reels', () => {
     expect(state.reels).toEqual([]);
     expect(state.currentReelId).toBeNull();
     expect(state.takes.map((take) => take.assetId)).toEqual(['v2']);
+  });
+
+  it('deletes takes and never gives their numbers to new ones', () => {
+    let state = addTake(addTake(selectReel(withDay4, 'a'), 'v1', 1), 'v2', 2);
+    expect(deleteTakes(state, ['nope'])).toBe(state);
+    state = deleteTakes(state, ['v1', 'v2']);
+    expect(state.takes).toEqual([]);
+    // Also after the app was closed.
+    state = addTake(selectReel(sanitizeReels(JSON.parse(JSON.stringify(state))), 'a'), 'v3', 3);
+    expect(state.takes).toMatchObject([{ assetId: 'v3', number: 3 }]);
+    expect(addTake(selectReel(state, null), 'v4', 4).takes[1]).toMatchObject({ number: 1 });
+    expect(deleteReel(state, 'a').lastNumbers).toEqual({});
+    expect(sanitizeReels({ lastNumbers: { gone: 3, none: 'x' } })).toEqual(EMPTY_REELS);
   });
 
   it('ignores selecting a reel that does not exist', () => {

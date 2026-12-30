@@ -4,6 +4,7 @@ import {
   addTake,
   createReel,
   deleteReel,
+  deleteTakes,
   EMPTY_REELS,
   renameReel,
   selectReel,
@@ -22,6 +23,8 @@ export interface UseReelsResult {
   selectReel: (id: string | null) => void;
   addTake: (assetId: string) => void;
   setTakeBest: (assetId: string, best: boolean) => void;
+  /** Forgets takes whose videos have been deleted. */
+  deleteTakes: (assetIds: string[]) => void;
 }
 
 /**
@@ -89,6 +92,7 @@ export function useReels(): UseReelsResult {
       },
       setTakeBest: (assetId: string, best: boolean) =>
         update((current) => setTakeBest(current, assetId, best)),
+      deleteTakes: (assetIds: string[]) => update((current) => deleteTakes(current, assetIds)),
     }),
     [update],
   );

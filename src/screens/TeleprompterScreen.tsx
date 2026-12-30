@@ -264,6 +264,15 @@ export function TeleprompterScreen() {
     },
     [showToast, updateSettings, saveSettingsNow, addTake, setTakeBest, nextTakeQueued],
   );
+  const handleTakesDeleted = useCallback(
+    (assetIds: string[]) => {
+      // The last-recording button must not point at a video that is gone.
+      if (!settings.lastRecordingId || !assetIds.includes(settings.lastRecordingId)) return;
+      updateSettings({ lastRecordingId: null });
+      void saveSettingsNow();
+    },
+    [settings.lastRecordingId, updateSettings, saveSettingsNow],
+  );
   const handleOpenLastRecording = useCallback(() => {
     void openRecordingInGallery(settings.lastRecordingId).then((opened) => {
       if (!opened) showToast('Could not open the gallery', 'error');
@@ -1111,6 +1120,7 @@ export function TeleprompterScreen() {
         appIsActive={appIsActive}
         onClose={closeReels}
         onRecordIn={handleRecordIn}
+        onTakesDeleted={handleTakesDeleted}
       />
       <ScriptDiagnosticsModal visible={diagnosticsOpen} onClose={closeDiagnostics} />
 

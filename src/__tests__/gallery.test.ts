@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 
 import {
   checkRecording,
+  deleteRecordings,
   fileNameFromPath,
   GALLERY_ALBUM_NAME,
   isContentUri,
@@ -16,6 +17,7 @@ const mockRequestPermissions = jest.fn();
 const mockAlbumGet = jest.fn();
 const mockAlbumCreate = jest.fn();
 const mockAssetCreate = jest.fn();
+const mockAssetDelete = jest.fn();
 const mockGetFilename = jest.fn();
 const mockGetDuration = jest.fn();
 const mockGetUri = jest.fn();
@@ -35,6 +37,9 @@ jest.mock('expo-media-library', () => ({
   Asset: class {
     static create(...args: unknown[]): unknown {
       return mockAssetCreate(...args);
+    }
+    static delete(...args: unknown[]): unknown {
+      return mockAssetDelete(...args);
     }
     getFilename = () => mockGetFilename();
     getDuration = () => mockGetDuration();
@@ -242,5 +247,37 @@ describe('checkRecording', () => {
     expect(await checkRecording(ID)).toEqual({ missing: true, duration: null });
     mockGetFilename.mockRejectedValueOnce(withCode('ERR_PERMISSION'));
     expect(await checkRecording(ID)).toEqual({ missing: false, duration: null });
+  });
+});
+
+describe('deleteRecordings', () => {
+  const ids = ['content://a', 'content://b'];
+  const gone = Object.assign(new Error('gone'), { code: 'ERR_ASSET_NOT_FOUND' });
+
+  beforeEach(() => {
+    mockAssetDelete.mockReset();
+    mockGetPermissions.mockResolvedValue({ accessPrivileges: 'all' });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  it('deletes all videos with one question', async () => {
+    mockAssetDelete.mockResolvedValue(undefined);
+    expect(await deleteRecordings(ids)).toEqual({ deleted: ids, failed: false });
+    expect(mockAssetDelete).toHaveBeenCalledTimes(1);
+    expect(mockAssetDelete.mock.calls[0][0]).toHaveLength(2);
+  });
+
+  it('keeps everything when the user says no', async () => {
+    mockAssetDelete.mockRejectedValue(Object.assign(new Error('no'), { code: 'ERR_PERMISSIONS' }));
+    mockGetFilename.mockResolvedValue('v.mp4');
+    mockGetUri.mockResolvedValue('file:///v.mp4');
+    mockGetDuration.mockResolvedValue(1);
+    expect(await deleteRecordings(ids)).toEqual({ deleted: [], failed: false });
+  });
+
+  it('reports a failure, but counts videos that are gone anyway', async () => {
+    mockAssetDelete.mockRejectedValue(new Error('broken'));
+    mockGetFilename.mockRejectedValueOnce(gone).mockResolvedValue('v.mp4');
+    expect(await deleteRecordings(ids)).toEqual({ deleted: ['content://a'], failed: true });
   });
 });

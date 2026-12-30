@@ -188,3 +188,32 @@ export async function checkRecording(assetId: string): Promise<RecordingCheck> {
     return { missing: false, duration: null };
   }
 }
+
+/** Before Android 11 nothing but the app itself asks before deleting. */
+export const systemAsksBeforeDeleting = Platform.OS !== 'android' || Number(Platform.Version) >= 30;
+
+export interface DeleteRecordingsResult {
+  /** The videos that are gone now. */
+  deleted: string[];
+  /** Something went wrong, other than the user saying no. */
+  failed: boolean;
+}
+
+/**
+ * Permanently delete saved videos from the phone. From Android 11 the phone
+ * shows its own question first, one for all of them. Never throws.
+ */
+export async function deleteRecordings(assetIds: string[]): Promise<DeleteRecordingsResult> {
+  let declined = false;
+  try {
+    await Asset.delete(assetIds.map((id) => new Asset(id)));
+    // Older Android versions do not report a video that could not be deleted.
+    if (systemAsksBeforeDeleting) return { deleted: assetIds, failed: false };
+  } catch (error) {
+    declined = (error as { code?: unknown } | null)?.code === 'ERR_PERMISSIONS';
+    if (!declined) console.warn('[gallery] Could not delete the recordings.', error);
+  }
+  const checks = await Promise.all(assetIds.map(checkRecording));
+  const deleted = assetIds.filter((_, index) => checks[index]!.missing);
+  return { deleted, failed: !declined && deleted.length < assetIds.length };
+}

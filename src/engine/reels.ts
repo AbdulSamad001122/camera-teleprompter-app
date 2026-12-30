@@ -29,7 +29,14 @@ export interface ReelsState {
   takes: Take[];
   /** The reel new takes go into; null again at every start of the app. */
   currentReelId: string | null;
+  /**
+   * The highest number used in folders where takes were deleted, by reel id
+   * (`NO_REEL` without one), so "Take 5" never means two different videos.
+   */
+  lastNumbers?: Record<string, number>;
 }
+
+const NO_REEL = 'none';
 
 export const EMPTY_REELS: ReelsState = { reels: [], takes: [], currentReelId: null };
 
@@ -84,10 +91,13 @@ export function renameReel(state: ReelsState, id: string, name: string): ReelsSt
 
 /** Removes the reel and its list of takes. The videos are not touched. */
 export function deleteReel(state: ReelsState, id: string): ReelsState {
+  const { [id]: _removed, ...lastNumbers } = state.lastNumbers ?? {};
   return {
+    ...state,
     reels: state.reels.filter((reel) => reel.id !== id),
     takes: state.takes.filter((take) => take.reelId !== id),
     currentReelId: state.currentReelId === id ? null : state.currentReelId,
+    ...(state.lastNumbers ? { lastNumbers } : {}),
   };
 }
 
@@ -100,11 +110,29 @@ export function selectReel(state: ReelsState, id: string | null): ReelsState {
 export function addTake(state: ReelsState, assetId: string, now: number): ReelsState {
   if (!assetId || state.takes.some((take) => take.assetId === assetId)) return state;
   const reelId = state.currentReelId;
-  const last = takesOfReel(state, reelId).reduce((max, take) => Math.max(max, take.number), 0);
+  const number = lastNumberOf(state, reelId) + 1;
   return {
     ...state,
-    takes: [...state.takes, { assetId, reelId, number: last + 1, createdAt: now, best: false }],
+    takes: [...state.takes, { assetId, reelId, number, createdAt: now, best: false }],
   };
+}
+
+/** The highest number ever used in a reel, counting deleted takes. */
+function lastNumberOf(state: ReelsState, reelId: string | null): number {
+  return takesOfReel(state, reelId).reduce(
+    (max, take) => Math.max(max, take.number),
+    state.lastNumbers?.[reelId ?? NO_REEL] ?? 0,
+  );
+}
+
+/** Forgets takes. Deleting their videos is up to the caller. */
+export function deleteTakes(state: ReelsState, assetIds: string[]): ReelsState {
+  const gone = new Set(assetIds);
+  const removed = state.takes.filter((take) => gone.has(take.assetId));
+  if (removed.length === 0) return state;
+  const lastNumbers = { ...state.lastNumbers };
+  for (const { reelId } of removed) lastNumbers[reelId ?? NO_REEL] = lastNumberOf(state, reelId);
+  return { ...state, takes: state.takes.filter((take) => !gone.has(take.assetId)), lastNumbers };
 }
 
 export function setTakeBest(state: ReelsState, assetId: string, best: boolean): ReelsState {
@@ -169,5 +197,12 @@ export function sanitizeReels(raw: unknown): ReelsState {
     typeof raw.currentReelId === 'string' && reelIds.has(raw.currentReelId)
       ? raw.currentReelId
       : null;
-  return { reels, takes, currentReelId };
+
+  const lastNumbers: Record<string, number> = {};
+  for (const [id, value] of Object.entries(isRecord(raw.lastNumbers) ? raw.lastNumbers : {})) {
+    const known = id === NO_REEL || reelIds.has(id);
+    if (known && Number.isInteger(value) && (value as number) > 0) lastNumbers[id] = value as number;
+  }
+  const kept = Object.keys(lastNumbers).length > 0 ? { lastNumbers } : {};
+  return { reels, takes, currentReelId, ...kept };
 }
